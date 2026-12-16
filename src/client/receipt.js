@@ -30,6 +30,13 @@ export function withinBudget(calls, summary) {
   return calls <= (summary.inputs > 0 ? 24 : 12)
 }
 
+// DSH does not forward a result value on a failed call. Only parse the
+// terminal counter appended by our own tool, never model or window text.
+export function failedReceipt(error) {
+  const count = /\((\d{1,2}) acknowledged inputs\. Inspect before retrying\.\)$/.exec(error?.message)
+  return { status: 'failed', metrics: { dispatched: Number(count?.[1] ?? 0) } }
+}
+
 // The native chooser accepts only an index into our current candidate list.
 // Never guess the largest window or pass a model-selected ID to the driver.
 export async function windowTask({ app, goal }, execute, ask, signal) {

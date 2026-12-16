@@ -15,7 +15,14 @@ export function hostedClient(ctx, exec, base, { launch = launcher(), start = sta
         if (kind === 'continuation') return continuation(ctx, exec.agent, text, signal)
         if (kind === 'window') {
           const receipts = evidence()
-          const result = await windowTask(text, args => base.execute(args, signal, metrics()), approve, signal)
+          const result = await windowTask(text, async args => {
+            const stats = metrics()
+            try { return await base.execute(args, signal, stats) }
+            catch (error) {
+              if (!stats.dispatched || signal.aborted) throw error
+              return { status: 'failed', metrics: stats }
+            }
+          }, approve, signal)
           receipts.add(result)
           return { summary: receipts.summary }
         }

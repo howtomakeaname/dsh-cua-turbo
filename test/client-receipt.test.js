@@ -1,10 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { evidence, outcome, windowTask, withinBudget } from '../src/client/receipt.js'
+import { evidence, failedReceipt, outcome, windowTask, withinBudget } from '../src/client/receipt.js'
 import { createDesktop } from '../src/client/controller.js'
 import { metrics } from '../src/run.js'
 
 const request = { app: 'Writer', goal: 'Edit the report and verify it' }
+test('a post-input error retains only the plugin counter and never allows a replay', async () => {
+  const failure = failedReceipt(new Error('Window changed. (3 acknowledged inputs. Inspect before retrying.)'))
+  const log = evidence()
+  log.add(await windowTask(request, async () => failure, () => assert.fail('unexpected retry'), AbortSignal.timeout(2000)))
+  assert.equal(outcome(log.summary), 'unverified')
+  assert.equal(log.summary.inputs, 3)
+  assert.equal(failedReceipt(new Error('3 acknowledged inputs')).metrics.dispatched, 0)
+  assert.equal(failedReceipt(undefined).metrics.dispatched, 0)
+})
 test('bounded extra calls require input and a partial run is never matched', () => {
   const receipt = evidence()
   receipt.add({ status: 'observed', metrics: { reads: 30 } })

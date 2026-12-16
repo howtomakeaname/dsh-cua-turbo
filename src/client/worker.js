@@ -1,7 +1,7 @@
 // Loaded only in the client's isolated DSH process.
 import { continuation } from './continuation.js'
 import { driverDispatch } from '../dsh.js'
-import { evidence, windowTask, withinBudget } from './receipt.js'
+import { evidence, failedReceipt, windowTask, withinBudget } from './receipt.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
@@ -43,7 +43,7 @@ export function apply(ctx) {
   }, { global: true })
   ctx.on('tools/result', (exec, result) => {
     if (current?.agent && current.agent === exec.agent && current.kind === 'task' && exec.name === 'cua_flow') {
-      current.receipts.add(result.value, result.isError)
+      current.receipts.add(result.isError ? failedReceipt(result.error) : result.value, result.isError)
     }
   })
   ctx.on('session/event', (session, event) => {
@@ -116,7 +116,8 @@ export function apply(ctx) {
           const { results } = await ctx.tools.execute({ agent, signal, calls: [{ type: 'tool-call',
             id: randomUUID(), name: 'cua_flow', arguments: JSON.stringify(args) }] })
           const result = results[0]?.result
-          if (!result?.value?.status || result.isError) throw new Error('Window task failed')
+          if (result?.isError) return failedReceipt(result.error)
+          if (!result?.value?.status) throw new Error('Window task failed')
           return result.value
         }, (question, choices) => ask(job, question, choices), signal)
         job.receipts.add(receipt)
