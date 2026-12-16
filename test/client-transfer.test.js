@@ -167,3 +167,20 @@ test('multiple eligible browser windows need a current user selection', async ()
   assert.equal((await f.go()).verified, true)
   assert.deepEqual(f.inputs, ['typeText'])
 })
+
+test('a separate read-only answer hint is excluded only with matching editable text', () => {
+  const state = { windowId: 'B', focusedWindowId: 'B' }
+  const read = tree => searchEditor({ ...state, tree })?.value
+  const raw = editor('Message Abstraction\u200b\n\n回车查看答案')
+  const tree = raw.replace('  - [14]', [
+    '        - [12] AXStaticText selectionWritable=true = "Message Abstraction"',
+    '        - [13] AXStaticText selectionWritable=true = "\u200b"',
+    '        - [16] AXStaticText expanded=false = "回车查看答案"',
+    '  - [14]',
+  ].join('\n'))
+  assert.equal(read(tree), 'Message Abstraction')
+  assert.equal(read(raw), undefined)
+  assert.equal(read(tree.replace('[16] AXStaticText', '[16] AXStaticText selectionWritable=true')), undefined)
+  assert.equal(read(tree.replace('= "Message Abstraction"', '= "Different"')), undefined)
+  assert.equal(read(editor('回车查看答案\u200b\n')), '回车查看答案')
+})

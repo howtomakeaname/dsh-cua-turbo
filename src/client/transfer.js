@@ -79,6 +79,22 @@ function searchButton(tree) {
   return buttons.length === 1 ? buttons[0] : undefined
 }
 
+// Some search suggestions append a grey prompt to AXValue after results
+// arrive. Exclude only the separate, non-editable hint when the editable
+// text independently agrees with the exact prefix. Never strip user text.
+function searchValue(rows, row, raw) {
+  const hint = /^([^\u200b\n]*)\u200b\n\n回车查看答案$/u.exec(raw)
+  if (!hint) return raw.replace(/\u200b\n?$/u, '')
+  const children = []
+  for (const child of rows.slice(rows.indexOf(row) + 1)) {
+    if (child.search(/\S/) <= row.search(/\S/)) break
+    if (/\] AXStaticText\b/u.test(child)) children.push(child)
+  }
+  if (children.length === 3 && children[0].includes('selectionWritable=true') &&
+      quoted(children[0]) === hint[1] && quoted(children[1]) === '\u200b' &&
+      !children[2].includes('selectionWritable=true') && quoted(children[2]) === '回车查看答案') return hint[1]
+}
+
 // A chat composer is also a writable AXTextArea. Require the application's
 // search dialog, its search web area and a single focused editor together.
 export function searchEditor(state) {
@@ -94,7 +110,9 @@ export function searchEditor(state) {
   if (!field) return
   // Electron terminates each paragraph with a zero-width character and
   // a line break. Never trim spaces or merge multiple paragraphs.
-  const value = decode(field[2])?.replace(/\u200b\n?$/u, '')
+  const raw = decode(field[2])
+  if (raw === undefined) return
+  const value = searchValue(rows, fields[0], raw)
   if (value === undefined || value.length > 256 || /[\p{Cc}\p{Cf}]/u.test(value)) return
   const range = /\bselection=\[(\d+),(\d+)\]/u.exec(field[3])
   const selected = / selectedText=("(?:[^"\\]|\\.)*")/u.exec(field[3])
