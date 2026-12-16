@@ -39,6 +39,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     let detail = NSTextField(wrappingLabelWithString: "")
     let user = NSTextField(labelWithString: "")
     let answer = NSTextField(labelWithString: "")
+    let navigation = NSTextField()
     let toggle = NSButton()
     let stop = NSButton()
     var connected = false, paused = false, finished = false
@@ -48,6 +49,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
 
     func show(_ info: [String: String]) {
         let live = info["mode"] == "background"
+        if live { window.setContentSize(NSSize(width: 450, height: 320)) }
         window.title = "DSH-SkyDive   ·   SeedRealtime   ·   " + (live ? "后台操作" : "仅预览")
         window.delegate = self
         window.level = .floating
@@ -78,8 +80,19 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             view.frame = NSRect(x: x, y: y, width: w, height: h)
             window.contentView?.addSubview(view)
         }
-        put(title, 20, 211, 410, 24)
-        put(detail, 20, 145, 410, 60)
+        put(title, 20, live ? 279 : 211, 410, 24)
+        put(detail, 20, live ? 213 : 145, 410, 60)
+        if live {
+            let label = NSTextField(labelWithString: "允许提前点击")
+            navigation.placeholderString = "可选，填入完整导航按钮名，如「查看详情」"
+            navigation.usesSingleLineMode = true
+            let hint = NSTextField(labelWithString: "说「现在点击查看详情，然后…」时可在说完前执行。留空关闭。")
+            hint.font = .systemFont(ofSize: 12)
+            hint.textColor = .secondaryLabelColor
+            put(label, 20, 181, 90, 22)
+            put(navigation, 111, 181, 319, 25)
+            put(hint, 20, 151, 410, 22)
+        }
         put(user, 20, 119, 410, 22)
         put(answer, 20, 93, 410, 22)
         put(status, 20, 62, 410, 22)
@@ -96,6 +109,13 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             send(["event": paused ? "pause" : "resume"])
             return
         }
+        let button = navigation.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard button.isEmpty || button.range(of: #"^(打开|查看|展开|转到)[\p{L}\p{N}]{1,16}$"#,
+                                               options: .regularExpression) != nil else {
+            status.stringValue = "请填写以打开、查看、展开或转到开头的按钮名，或留空。"
+            return
+        }
+        navigation.isEnabled = false
         toggle.isEnabled = false
         status.stringValue = "正在检查麦克风权限…"
         AVCaptureDevice.requestAccess(for: .audio) { granted in
@@ -105,7 +125,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                 do {
                     try self.audio.prepare()
                     self.status.stringValue = "正在连接，等待 DSH 授权…"
-                    send(["event": "start"])
+                    send(["event": "start", "earlyButton": button])
                 } catch {
                     self.audio.stop()
                     self.status.stringValue = "无法启动双工音频，请检查输入和输出设备。"

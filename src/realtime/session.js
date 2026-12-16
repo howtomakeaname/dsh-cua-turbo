@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline'
 import { buildPanel } from '../voice/build.js'
 import { validateVoice } from '../voice/session.js'
 import { report } from '../run.js'
-import { createActions, instructions } from './actions.js'
+import { createActions, instructions, validNavigationButton } from './actions.js'
 import { apiKey, createSession, connectSeed } from './seed.js'
 
 const asr = 'conversation.item.input_audio_transcription.'
@@ -20,16 +20,16 @@ export function validateRealtime(args) {
   validateVoice({ ...args, op: 'voice' })
 }
 
-// Partial transcripts can stop work, never start it. Only a final explicit
-// substitution for a canceled wait can take the local button path.
-export function conversation({ target, driver, signal, stats, send, notify, fail }) {
+// Only the local Start message may pre-authorize a navigation button.
+// All other changes require a complete model call or final correction.
+export function conversation({ target, driver, signal, stats, send, notify, fail, earlyButton }) {
   let playing = false, paused = false, answer = '', user = ''
   const pending = new Set()
   function track(job) {
     pending.add(job)
     job.catch(fail).finally(() => pending.delete(job))
   }
-  const actions = createActions({ target, signal, stats, send,
+  const actions = createActions({ target, signal, stats, send, earlyButton,
     execute: (args, signal, current) => driver.execute(args, signal, current),
     feedback: state => notify({ status: labels[state] ?? '请核对窗口状态' }),
   })
@@ -53,10 +53,13 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         break
       case asr + 'delta':
       case asr + 'completed':
-        user = event.type.endsWith('completed') ? caption(event) || user :
-          event.text || event.transcript ? caption(event) : (user + caption(event)).slice(-400)
+        user = caption(event) || user
         notify({ user })
         if (stopWords.test(user.trim())) takeover(true)
+        if (event.type.endsWith('delta')) {
+          const navigation = actions.earlyNavigation(event.text ?? event.delta ?? event.transcript)
+          if (navigation) track(navigation)
+        }
         if (event.type.endsWith('completed')) {
           actions.committed()
           const final = event.transcript ?? event.text
@@ -148,7 +151,10 @@ export async function realtimeSession(args, driver, signal, stats,
       capture = frame().catch(() => fail(new Error('Window capture failed or protected. Sharing stopped.')))
     }, delay)
   }
-  async function begin() {
+  async function begin(earlyButton) {
+    if (earlyButton && (target.mode !== 'background' || !validNavigationButton(earlyButton))) {
+      throw new Error('Choose a single navigation button or leave the early action blank')
+    }
     const key = await lookup()
     const selected = await driver.selectWindow(target, combined, stats)
     combined.throwIfAborted()
@@ -156,7 +162,7 @@ export async function realtimeSession(args, driver, signal, stats,
     if (b && [b.x, b.y, b.width, b.height].every(Number.isFinite)) {
       notify({ bounds: '{{' + b.x + ',' + b.y + '},{' + b.width + ',' + b.height + '}}' })
     }
-    loop = conversation({ target, driver, signal: combined, stats, notify, fail, send: e => client.send(e) })
+    loop = conversation({ target, driver, signal: combined, stats, notify, fail, earlyButton, send: e => client.send(e) })
     client = connect({ key, initial: loop.initial, signal: combined, onFailure: fail, onEvent(event) {
       if (combined.aborted) return
       if (event.type === 'session.created') {
@@ -181,7 +187,7 @@ export async function realtimeSession(args, driver, signal, stats,
       if (msg.event === 'finish') { finished = true; break }
       if (msg.event === 'start' && !started) {
         started = true
-        setup = begin().catch(fail)
+        setup = begin(msg.earlyButton).catch(fail)
         continue
       }
       if (!ready) throw new Error('Realtime session is not ready')

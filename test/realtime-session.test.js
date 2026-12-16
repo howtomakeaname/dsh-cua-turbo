@@ -43,7 +43,7 @@ const heard = 'conversation.item.input_audio_transcription.started'
 
 test('only a selected window, no prefill, credentials, remote URL or drive from tool input', () => {
   validateRealtime(target)
-  for (const patch of [{ windowId: '' }, { apiKey: 'x' }, { url: 'https://example.com' }, { mode: 'drive' }, { goal: 'go' }]) {
+  for (const patch of [{ windowId: '' }, { earlyButton: '打开设置' }, { apiKey: 'x' }, { url: 'https://example.com' }, { mode: 'drive' }, { goal: 'go' }]) {
     assert.throws(() => validateRealtime({ ...target, ...patch }))
   }
 })
@@ -144,4 +144,28 @@ test('a disabled control cannot satisfy a wait while the page is loading', async
   assert.equal((await driver.execute(watch, signal, metrics())).status, 'timeout')
   d.tree = '- [1] AXButton "Continue"'
   assert.equal((await driver.execute(watch, signal, metrics())).status, 'matched')
+})
+
+test('only the panel can arm a local shortcut, and only in background mode', async () => {
+  const preview = await panel({ ...target, mode: 'preview' })
+  const denied = assert.rejects(preview.result, /navigation button/)
+  const start = p => p.child.stdout.write(JSON.stringify({ event: 'start', earlyButton: '打开详情' }) + '\n')
+  start(preview)
+  await denied
+  assert.equal(preview.d.calls.length, 0)
+  const p = await panel()
+  p.d.tree = '- [1] AXButton "打开详情"'
+  start(p)
+  await once(p.child.stdin, 'data')
+  p.receive(heard)
+  const asr = 'conversation.item.input_audio_transcription.'
+  p.receive(asr + 'delta', { delta: '现在点击打开详情，然后' })
+  p.receive(asr + 'delta', { delta: '现在点击打开详情，然后告诉我' })
+  await delay(10)
+  assert.equal(p.d.calls.filter(c => c.method === 'invoke').length, 1)
+  p.receive(asr + 'completed', { transcript: '现在点击打开详情，然后告诉我结果。' })
+  packet(p.child, 'finish')
+  const result = await p.result
+  assert.equal(result.turns[0].source, 'local-navigation')
+  assert.ok(!JSON.stringify(result).includes('打开详情'))
 })

@@ -59,9 +59,16 @@ function request(target, name, raw) {
   return compiled
 }
 
-export function createActions({ target, signal, execute, send, feedback, stats }) {
+export function validNavigationButton(title) {
+  return typeof title === 'string' && /^(?:打开|查看|展开|转到)[\p{L}\p{N}]{1,16}$/u.test(title) &&
+    !/保存|删除|提交|支付|购买|确认|发送|授权|发布|安装|允许|分享|密码|密钥|转账|注销|退出|清空|重置/.test(title)
+}
+
+export function createActions({ target, signal, execute, send, feedback, stats, earlyButton }) {
+  if (earlyButton && !validNavigationButton(earlyButton)) throw new Error('Expected one navigation button title')
   let revision = 1, active, heard = false, paused = false
   let utterance, invalidated = false, waiting, interruptedWait, previous, handled = false, local = false
+  let candidate, navigationStatus
   const seen = new Set(), turns = [], start = performance.now()
   const definitions = () => Object.entries(tools).map(([name, [description, parameters]]) => ({
     type: 'function', name: name + '_' + revision, description, parameters,
@@ -69,7 +76,7 @@ export function createActions({ target, signal, execute, send, feedback, stats }
   // The wire protocol doesn't guarantee a response ID on calls. Rotate tool
   // names on handoff so even a never-before-seen, delayed call stays stale.
   function interrupt() {
-    if (active && waiting) interruptedWait = waiting
+    if (active && !active.signal.aborted && waiting) interruptedWait = waiting
     active?.abort()
     revision++
     invalidated = true
@@ -93,6 +100,7 @@ export function createActions({ target, signal, execute, send, feedback, stats }
     if (!invalidated && (heard || active)) interrupt()
     previous = interruptedWait
     interruptedWait = undefined
+    candidate = navigationStatus = undefined
     handled = local = false
     invalidated = false
     heard = true
@@ -118,10 +126,33 @@ export function createActions({ target, signal, execute, send, feedback, stats }
     if (!match || match[1] === match[2] ||
         ![match[1], match[1] + '可用', match[1] + '已就绪'].includes(previous)) return
     local = true
-    return accept([{ call_id: 'local-' + revision, name: 'apply_' + revision,
-      arguments: JSON.stringify({ button: match[2] }) }], true)
+    return localButton('local-correction', match[2])
   }
-  async function accept(items, corrected = false) {
+
+  function localButton(source, button) {
+    return accept([{ call_id: source + '-' + revision, name: 'apply_' + revision,
+      arguments: JSON.stringify({ button }) }], source)
+  }
+
+  // The optional title comes exclusively from the consent panel. Require two
+  // growing full hypotheses with a matching, delimited first clause. Never
+  // interpolate a partial caption into an action or guess the button title.
+  function earlyNavigation(text) {
+    if (!earlyButton || target.mode !== 'background' || !utterance || active || !heard ||
+        invalidated || paused || handled || signal.aborted) return
+    const prefix = '现在点击' + earlyButton + '，然后'
+    if (typeof text !== 'string' || text.length > 400 || !text.startsWith(prefix) ||
+        /不要|先别|取消|暂停|停下|等等|改口|改一下/.test(text)) {
+      candidate = undefined
+      return
+    }
+    if (!candidate || !text.startsWith(candidate)) { candidate = text; return }
+    if (text === candidate) return
+    return localButton('local-navigation', earlyButton)
+  }
+
+  async function accept(items, source = 'seed') {
+    const remote = source === 'seed'
     if (signal.aborted) return
     if (!Array.isArray(items) || !items.length || items.length > 12 || items.some(item =>
       typeof item?.call_id !== 'string' || !item.call_id || item.call_id.length > 256)) throw new Error('Invalid tool call IDs')
@@ -138,7 +169,7 @@ export function createActions({ target, signal, execute, send, feedback, stats }
         seen.add(id)
         const result = { status: 'rejected' }
         results.push({ id, result })
-        if (combined.aborted || paused || !heard || invalidated || epoch !== revision || busy || (local && !corrected)) {
+        if (combined.aborted || paused || !heard || invalidated || epoch !== revision || busy || (local && remote)) {
           result.status = busy ? 'busy' : 'interrupted'
           continue
         }
@@ -148,6 +179,19 @@ export function createActions({ target, signal, execute, send, feedback, stats }
         const name = tool.name.split('_')[0]
         let args
         try { args = request(target, name, payload.arguments) } catch { continue }
+        // A late model call can repeat the local navigation with a new ID,
+        // even as part of a longer plan. Return the original status only for
+        // the exact same request. Do not replay a prefix or assume success.
+        if (remote && navigationStatus && args.op === 'act') {
+          const steps = args.plan.split('\n')
+          const repeats = steps.some(line => (line.startsWith('submit ') && line.slice(7).trim() === earlyButton) ||
+            (line.startsWith('find ') && earlyButton.toLowerCase().includes(line.slice(5).trim().toLowerCase())))
+          if (repeats || navigationStatus !== 'dispatched') {
+            result.status = args.plan === 'submit ' + earlyButton && !args.until ?
+              navigationStatus : 'already-attempted'
+            continue
+          }
+        }
         if (args.op === 'act') handled = true
         waiting = name === 'wait' ? args.until : undefined
         const current = metrics(), offset = performance.now() - start
@@ -175,14 +219,15 @@ export function createActions({ target, signal, execute, send, feedback, stats }
             if (v != null) stats.firstInputMs ??= offset + v
           } else if (k !== 'totalMs') stats[k] = (stats[k] ?? 0) + v
         }
-        turns.push({ name, source: corrected ? 'local-correction' : 'seed', status: result.status, atMs: Math.round(offset), ...report(current) })
+        if (source === 'local-navigation' && revision === epoch) navigationStatus = result.status
+        turns.push({ name, source, status: result.status, atMs: Math.round(offset), ...report(current) })
         if (!combined.aborted) feedback(result.status)
         if (!['matched', 'observed', 'dispatched', 'preview'].includes(result.status)) batch.abort()
       }
     } finally {
       if (active === batch) active = undefined
     }
-    if (!corrected && results.length && !signal.aborted) send(toolResults(results))
+    if (remote && results.length && !signal.aborted) send(toolResults(results))
   }
-  return { definitions, accept, speech, committed, correction, interrupt, pause, turns, get busy() { return !!active } }
+  return { definitions, accept, earlyNavigation, speech, committed, correction, interrupt, pause, turns, get busy() { return !!active } }
 }

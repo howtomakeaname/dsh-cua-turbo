@@ -4,11 +4,11 @@ import { metrics, run } from '../src/run.js'
 import { createActions } from '../src/realtime/actions.js'
 import { fixture } from './fixture.js'
 
-function setup() {
+function setup(earlyButton) {
   const driver = fixture(), sent = [], stats = metrics(), controller = new AbortController()
   const actions = createActions({
     target: { app: 'Example', windowId: 'main', mode: 'background' },
-    signal: controller.signal, send: msg => sent.push(msg), feedback() {}, stats,
+    signal: controller.signal, send: msg => sent.push(msg), feedback() {}, stats, earlyButton,
     execute: (args, signal, stats) => run(args, driver, signal, stats),
   })
   return { actions, driver, sent, stats, controller }
@@ -140,4 +140,53 @@ test('a completed correction can replace only the exact interrupted wait once', 
   await actions.accept([item('2', { button: '归档' }, 'apply_2')])
   assert.deepEqual(status(sent.at(-1)), ['interrupted'])
   assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 1)
+})
+
+test('early navigation requires a local title, a full first clause twice and a unique button', async () => {
+  const title = '展开详情', first = '现在点击展开详情，然后', second = first + '告诉我内容'
+  for (const name of ['确认', '打开支付', '删除', '打开\n发送']) assert.throws(() => setup(name))
+  const off = setup()
+  off.actions.speech()
+  for (const text of [first, second]) assert.equal(off.actions.earlyNavigation(text), undefined)
+  const { actions, driver, sent } = setup(title)
+  driver.tree = '- [1] AXButton "展开详情"\n- [2] AXButton "返回"'
+  actions.speech()
+  for (const text of ['现在点击展开', '现在点击展开详情，然后先别动', first, first,
+    '现在点击展开详情并保存，然后', second, '不要' + first, first]) {
+    assert.equal(actions.earlyNavigation(text), undefined)
+  }
+  assert.equal(driver.calls.length, 0)
+  await actions.earlyNavigation(second)
+  assert.equal(actions.turns[0].source, 'local-navigation')
+  assert.equal(sent.length, 0)
+  actions.committed()
+  await actions.accept([item('a', { button: title }), item('b', { path: ['详情'], button: '返回' })])
+  assert.deepEqual(status(sent.at(-1)), ['dispatched', 'already-attempted'])
+  assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 1)
+  await actions.accept([item('c', { button: '返回' })])
+  assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 2)
+  actions.speech()
+  driver.tree = '- [1] AXButton "展开详情"\n- [2] AXButton "展开详情"'
+  actions.earlyNavigation(first)
+  await actions.earlyNavigation(second)
+  assert.equal(actions.turns.at(-1).status, 'failed-check-window')
+  assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 2)
+})
+
+test('takeover and a changed partial both discard early navigation candidates', async () => {
+  const { actions, driver } = setup('查看详情')
+  driver.tree = '- [1] AXButton "查看详情"'
+  const first = '现在点击查看详情，然后'
+  actions.speech()
+  actions.earlyNavigation(first)
+  actions.pause(true)
+  assert.equal(actions.earlyNavigation(first + '解释'), undefined)
+  actions.pause(false)
+  actions.speech()
+  assert.equal(actions.earlyNavigation(first + '解释'), undefined)
+  assert.equal(actions.earlyNavigation('现在点击查看其他，然后解释'), undefined)
+  assert.equal(actions.earlyNavigation(first + '解释结果'), undefined)
+  actions.committed()
+  assert.equal(actions.earlyNavigation(first + '解释结果给我'), undefined)
+  assert.equal(driver.calls.length, 0)
 })
