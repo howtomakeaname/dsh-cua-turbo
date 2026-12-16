@@ -5,8 +5,8 @@ import Foundation
 // milliseconds in one callback; a separate clock paces the actual wire packets.
 final class DuplexAudio {
     enum Failure: Error { case device, format }
-    private let engine = AVAudioEngine()
-    private let speaker = AVAudioPlayerNode()
+    private var engine = AVAudioEngine()
+    private var speaker = AVAudioPlayerNode()
     private let output = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
     private let queue = DispatchQueue(label: "realtime.pcm")
     private var fifo = Data()
@@ -16,9 +16,28 @@ final class DuplexAudio {
     private var pending = 0
     private var generation = 0
 
+    private(set) var voiceProcessing = false
+    private(set) var processingError: Int?
+
     func prepare() throws {
+        do {
+            try start(processing: true)
+            voiceProcessing = true
+        } catch {
+            // A failed VoiceProcessingIO graph cannot be restarted reliably.
+            // Build a fresh duplex graph with the device's native I/O unit.
+            processingError = (error as NSError).code
+            stop()
+            engine = AVAudioEngine()
+            speaker = AVAudioPlayerNode()
+            try start(processing: false)
+            voiceProcessing = false
+        }
+    }
+
+    private func start(processing: Bool) throws {
         let input = engine.inputNode
-        try input.setVoiceProcessingEnabled(true)
+        if processing { try input.setVoiceProcessingEnabled(true) }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw Failure.device }
         guard let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000,
@@ -44,8 +63,8 @@ final class DuplexAudio {
                 return
             }
             let bytes = Data(bytes: channels[0], count: Int(result.frameLength) * 2)
-            self.queue.async {
-                guard self.running else { return }
+            self.queue.async { [weak self] in
+                guard let self, self.running else { return }
                 self.fifo.append(bytes)
                 if self.fifo.count > 16000 {
                     self.fifo.removeAll()
@@ -54,7 +73,6 @@ final class DuplexAudio {
             }
         }
         installed = true
-        engine.prepare()
         try engine.start()
     }
 

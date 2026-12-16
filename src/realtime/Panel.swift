@@ -38,7 +38,8 @@ func encodeJPEG(_ image: CGImage) {
 final class RealtimePanel: NSObject, NSWindowDelegate {
     let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 252),
                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    let audio = DuplexAudio()
+    var audio = DuplexAudio()
+    var idleTitle = ""
     let status = NSTextField(labelWithString: "")
     let detail = NSTextField(wrappingLabelWithString: "")
     let user = NSTextField(labelWithString: "")
@@ -60,7 +61,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
 
     func show(_ info: [String: String]) {
         let live = info["mode"] == "background"
-        window.setContentSize(NSSize(width: 450, height: live ? 356 : 288))
+        window.setContentSize(NSSize(width: 450, height: live ? 386 : 318))
         window.title = "DSH-SkyDive   ·   SeedRealtime   ·   " + (live ? "后台操作" : "仅预览")
         window.delegate = self
         window.level = .floating
@@ -74,9 +75,13 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
           "\n接管会暂停操作，仍在共享。结束会话可停止共享。"
         detail.textColor = .secondaryLabelColor
         status.stringValue = "尚未连接"
+        status.lineBreakMode = .byTruncatingTail
+        status.usesSingleLineMode = true
+        status.font = .systemFont(ofSize: 12)
         status.textColor = .systemBlue
         toggle.title = live ? "开始并允许操作" : "开始预览"
         stop.title = "结束 (Esc)"
+        toggle.keyEquivalent = "\r"
         stop.keyEquivalent = "\u{1b}"
         for (button, action) in [(toggle, #selector(startOrPause)), (stop, #selector(finish))] {
             button.bezelStyle = .rounded
@@ -102,19 +107,24 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         }
         if standalone {
             window.title = "DSH-SkyDive   ·   实时语音"
-            title.stringValue = "与豆包一起看屏幕"
-            detail.stringValue = "开始后麦克风和所选屏幕画面将发至豆包，按时长计费。\n开启点击后，说「点击…」可操作这块屏幕。注意误点。\n接管会暂停点击，仍在共享。结束会话可停止共享。"
+            title.stringValue = "语音看屏"
+            detail.stringValue = "麦克风和所选屏幕（含通知）将发送给豆包，按时长计费。\n直接说话即可。接管时仍在共享，点「结束」停止共享。"
             share.state = .on
             share.isEnabled = false
             share.title = "整屏共享（含通知）"
             clicks.target = self
             clicks.action = #selector(updateChoice)
-            put(clicks, 211, 181, 220, 26)
+            put(clicks, 20, 184, 230, 26)
+            let tip = NSTextField(labelWithString: "未勾选时只看屏和对话")
+            tip.textColor = .secondaryLabelColor
+            tip.font = .systemFont(ofSize: 12)
+            put(tip, 250, 184, 180, 22)
             updateChoice()
         }
-        put(share, 20, live ? 249 : 181, standalone ? 190 : (live ? 210 : 410), 26)
-        put(title, 20, live ? 315 : 247, 410, 24)
-        put(detail, 20, live ? 213 : 145, 410, 60)
+        if !standalone { put(share, 20, live ? 249 : 181, live ? 210 : 410, 26) }
+        idleTitle = window.title
+        put(title, 20, live ? 345 : 277, 410, 24)
+        put(detail, 20, live ? 280 : 212, 410, 60)
         if live {
             let label = NSTextField(labelWithString: "允许提前点击")
             navigation.placeholderString = "可选，填入完整导航按钮名，如「查看详情」"
@@ -126,6 +136,13 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             put(navigation, 111, 181, 319, 25)
             put(hint, 20, 151, 410, 22)
         }
+        let divider = NSBox()
+        divider.boxType = .separator
+        put(divider, 20, 146, 410, 1)
+        user.stringValue = "开始后可以随时说话或打断"
+        user.textColor = .secondaryLabelColor
+        answer.stringValue = "语音和字幕由 SeedRealtime 提供"
+        answer.textColor = .secondaryLabelColor
         put(user, 20, 119, 410, 22)
         put(answer, 20, 93, 410, 22)
         put(status, 20, 62, 410, 22)
@@ -137,11 +154,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                 self.window.title = "DSH-SkyDive   ·   整屏共享" + (self.clicks.state == .on ? "   ·   允许点击" : "")
                 self.microphone()
             } else {
-                self.status.stringValue = "未选择屏幕，未连接"
-                self.toggle.isEnabled = true
-                self.share.isEnabled = !self.standalone
-                self.clicks.isEnabled = true
-                self.navigation.isEnabled = self.clicks.state == .off
+                self.retry("未选择屏幕，未连接")
             }
         }
         screen.ended = { [weak self] in self?.finish() }
@@ -192,13 +205,22 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         } else { microphone() }
     }
 
+    func retry(_ message: String) {
+        window.title = idleTitle
+        status.stringValue = message
+        toggle.isEnabled = true
+        share.isEnabled = !standalone
+        clicks.isEnabled = share.state == .on
+        navigation.isEnabled = clicks.state == .off
+    }
+
     func microphone() {
         let button = navigation.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         status.stringValue = "正在检查麦克风权限…"
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
                 guard !self.finished else { return }
-                guard granted else { self.screen.stop(); self.status.stringValue = "没有麦克风权限，请结束会话。"; return }
+                guard granted else { self.screen.stop(); self.retry("请在系统设置中允许麦克风后重试。"); return }
                 do {
                     try self.audio.prepare()
                     self.status.stringValue = "正在连接豆包…"
@@ -208,7 +230,9 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                 } catch {
                     self.screen.stop()
                     self.audio.stop()
-                    self.status.stringValue = "无法启动双工音频，请检查输入和输出设备。"
+                    let code = (error as NSError).code
+                    self.audio = DuplexAudio()
+                    self.retry("音频启动失败（\(code)）。请检查输入输出设备，点开始重试。")
                 }
             }
         }
@@ -232,8 +256,15 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         if info["ready"] != nil {
             connected = true
             toggle.isEnabled = true
+            user.stringValue = ""
+            answer.stringValue = ""
+            user.textColor = .labelColor
+            answer.textColor = .labelColor
             audio.begin()
             setPaused(false)
+            if !audio.voiceProcessing {
+                status.stringValue = "正在聆听 · 兼容模式，建议戴耳机避免回声"
+            }
             monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .mouseMoved, .keyDown]) { [weak self] event in
                 guard let self else { return }
                 if event.type == .keyDown {
