@@ -1,4 +1,4 @@
-// The provider reports one anonymous AX text area per plain-text paragraph.
+// AX can expose a list of paragraphs or one focused multiline editor.
 // Only rewrite fully selected paragraphs whose visible values can be verified.
 const area = /^\s*-?\s*\[[\w.:-]+\] AXTextArea\s+/
 const paragraph = /^((?:[\w.:-]+(?:=[\w.:-]+)?\s+)*)= ("(?:[^"\\]|\\.)*") (.*)$/u
@@ -6,8 +6,8 @@ const paragraph = /^((?:[\w.:-]+(?:=[\w.:-]+)?\s+)*)= ("(?:[^"\\]|\\.)*") (.*)$/
 function lines(view, selected) {
   if (view.incomplete || view.secureFocus) return
   const result = []
-  for (const row of view.tree.split('\n')) {
-    if (!area.test(row)) continue
+  const areas = view.tree.split('\n').filter(row => area.test(row))
+  for (const row of areas) {
     const content = row.replace(area, '')
     const m = paragraph.exec(content)
     if (!m) {
@@ -18,9 +18,16 @@ function lines(view, selected) {
     if (!/\bvalueWritable=true\b/.test(m[1])) return
     let text
     try { text = JSON.parse(m[2]) } catch { return }
-    if (!text || /[\r\n\x00-\x1f]/u.test(text)) return
-    if (selected && (!/\bselected\b/.test(m[1]) ||
-        !m[3].startsWith('selection=[0,' + text.length + '] selectedText=' + m[2]))) return
+    if (!text || /[\x00-\x09\x0b-\x1f\x7f]/u.test(text)) return
+    if (selected && !m[3].startsWith('selection=[0,' + text.length + '] selectedText=' + m[2])) return
+    if (text.includes('\n')) {
+      // One editor, no sibling document areas. The exact UTF-16 selection
+      // above is required even on platforms without an AXSelected flag.
+      if (areas.length !== 1 || text.length > 4096 || !/\bfocused\b/.test(m[1]) ||
+          /\bdisabled\b/.test(m[1])) return
+      return text.split('\n')
+    }
+    if (selected && !/\bselected\b/.test(m[1])) return
     result.push(text)
   }
   if (!result.length || result.join('\n').length > 4096) return
