@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { compile, workflowOptions } from './workflow.js'
+import { describe } from './controls.js'
 import { prepareBatch, runBatch } from './batch.js'
 import { grammar } from './commands.js'
 import { Snapshot } from './snapshot.js'
@@ -73,13 +74,31 @@ function repeatedTabTitle(tree) {
   return false
 }
 
+// Surface only unambiguous, enabled labels from the current public tree.
+// Keep user-provided strings in data, never interpolate them in guidance.
+function formOverview(result) {
+  const { tree, status } = result
+  if (status !== 'observed' || !tree || result.incomplete || result.includeMenus ||
+      result.activeCell || result.paragraphs || !tree.includes('AXTextField')) return
+  const fields = [], toggles = [], seen = new Set()
+  for (const line of tree.split('\n')) {
+    const control = describe(line)
+    if (!control || !control.writable || !['TextField','CheckBox'].includes(control.role)) continue
+    if (seen.has(control.name) || control.name.length > 96 || /[\p{Cc}\p{Cf}]/u.test(control.name)) return
+    seen.add(control.name)
+    if (control.role === 'TextField') fields.push(control.name)
+    else toggles.push(control.name)
+  }
+  if (fields.length && seen.size >= 2 && seen.size <= 16) return { fields, toggles }
+}
+
 function feedback(result) {
   if (result.results) {
     const prefix = result.stoppedAt
       ? 'Stopped at the indicated one-based step. Inspect results and input counts. Do not repeat previous actions.'
       : 'Match each result to its own window. Never repeat a completed save.'
     const hints = result.results.filter(r => r.activeCell || r.gridFocused === false || r.paragraphs ||
-      r.saveReadback || r.columns || r.table || r.status === 'preview').map(feedback).filter(Boolean)
+      r.saveReadback || r.columns || r.table || r.form || r.status === 'preview').map(feedback).filter(Boolean)
     return [prefix, ...new Set(hints)].join(' ')
   }
   if (result.includeMenus && result.status === 'observed') {
@@ -128,6 +147,9 @@ function feedback(result) {
   if (['observed', 'dispatched', 'matched'].includes(result.status) && repeatedTabTitle(result.tree)) {
     return '窗口里有重名标签。切换用 AXTabButton 本身，子按钮可能是关闭。按当前 selected、地址和正文核对身份。只在用户要求关闭且选中页已经核实时才能关闭该页。每次关闭后编号会变化，按新树核对剩余页，勿复用旧 ID。'
   }
+  if (result.form) {
+    return 'form 是可写控件标签的索引。先读正文确定所需值，静态文字不能点击。已知值和勾选状态可合并为一个 apply，使用 fields=[[原标签,值],...]、enable 和 disable，最后一个按钮用 submit。已执行的步骤不要重复。'
+  }
   if (result.status === 'dispatched' || result.status === 'repeat-blocked') {
     return 'Check the current tree for the requested result. If it already shows the requested final state, finish now. Do not close or reopen the window to verify or repeat an input. Use watch for pending changes.'
   }
@@ -138,6 +160,8 @@ function feedback(result) {
 
 function render(_, value) {
   const { image, ...result } = value
+  if (result.results) result.results = result.results.map(part => ({ ...part, form: formOverview(part) }))
+  else result.form = formOverview(result)
   return [{ type: 'text', text: JSON.stringify({ guidance: feedback(result), ...result }) }, ...(image ? [image] : [])]
 }
 

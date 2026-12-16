@@ -566,3 +566,25 @@ for (const raw of [false, true]) {
     assert.equal((await call({...save('Gamma'), mode:'background'})).status, 'dispatched')
   })
 }
+
+test('form overview separates writable labels from static text, field contents and inactive controls', () => {
+  const { tool } = harness()
+  const tree = [
+    '- [1] AXTextField valueWritable=true "Venue" = "untrusted value"',
+    '- [2] AXStaticText "Other text"',
+    '- [3] AXCheckBox valueWritable=true "Invite" = "1"',
+    '- [4] AXTextField disabled valueWritable=true "Inactive"',
+    '- [5] AXTextField valueWritable=false "Read only"',
+  ].join('\n')
+  const view = { status:'observed', tree }
+  const render = value => JSON.parse(tool.output.render({}, value)[0].text)
+  const data = render(view)
+  assert.deepEqual(data.form, {fields:['Venue'], toggles:['Invite']})
+  assert.doesNotMatch(data.guidance, /Venue|Invite|untrusted value/)
+  assert.equal(render({...view, incomplete:true}).form, undefined)
+  assert.equal(render({...view,tree:tree+'\n- [6] AXTextField valueWritable=true "Venue"'}).form, undefined)
+  const batch = render({status:'observed', results:[view]})
+  assert.deepEqual(batch.results[0].form, data.form)
+  assert.match(batch.guidance, /enable/)
+  assert.equal(view.form, undefined)
+})
