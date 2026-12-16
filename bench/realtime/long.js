@@ -11,6 +11,7 @@ import { conversation } from '../../src/realtime/session.js'
 import { apiKey, connectSeed } from '../../src/realtime/seed.js'
 import { startBackend } from '../../src/client/backend.js'
 import { createDesktop } from '../../src/client/controller.js'
+import { trace } from './trace.js'
 
 const lab = fileURLToPath(new URL('../../.local/seed-realtime-lab/', import.meta.url))
 function scenario(name, i) {
@@ -164,8 +165,9 @@ async function trial(name, i) {
       numbers: spec.numbers,
       correct: sent > 0 && latestAnswer?.match(/\d+/g)?.join(' ') === spec.numbers.join(' ') && !live.turns.length,
     } : grade(spec, before, final)
-    console.log(JSON.stringify({ name, i, speech: Math.round(audio.length / 32), events, frames: index + 1, paired, sent, dropped,
-      latestAnswer, turns: live.turns.map(t => [t.source, t.name, t.status]), error: error?.message, final: final.destination,
+    const speech = Math.round(audio.length / 32), turns = live.turns.map(t => [t.source, t.name, t.status])
+    console.log(JSON.stringify({ name, i, speech, events, frames: index + 1, paired, sent, dropped,
+      latestAnswer, turns, ...trace({ events, speech, turns }), error: error?.message, final: final.destination,
       ...score }))
   } finally {
     ctl.abort()

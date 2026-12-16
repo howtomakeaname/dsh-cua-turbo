@@ -68,7 +68,10 @@ func scene(_ left: CGImage, _ right: CGImage) throws -> Data {
 }
 
 @main struct Scene {
-    static func main() async {
+    @MainActor static func main() async {
+        // Establish the WindowServer connection on the main thread before
+        // asynchronous captures start on the cooperative pool.
+        NSApplication.shared.setActivationPolicy(.prohibited)
         do { try await capture() }
         catch {
             FileHandle.standardError.write(Data("Test scene unavailable (\(error))\n".utf8))
