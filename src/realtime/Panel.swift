@@ -11,7 +11,7 @@ func send(_ packet: [String: String]) {
     FileHandle.standardOutput.write(bytes)
 }
 
-// The host supplies only its authorized window attachment. Never capture the display.
+// Window mode encodes only the attachment provided by DSH.
 func compress(_ input: String) {
     guard let data = Data(base64Encoded: input),
           let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -20,6 +20,10 @@ func compress(_ input: String) {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: 1280
           ] as CFDictionary) else { send(["event": "imageError"]); return }
+    encodeJPEG(image)
+}
+
+func encodeJPEG(_ image: CGImage) {
     let bitmap = NSBitmapImageRep(cgImage: image)
     for quality in [0.75, 0.52, 0.35] {
         if let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]),
@@ -40,8 +44,15 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     let user = NSTextField(labelWithString: "")
     let answer = NSTextField(labelWithString: "")
     let navigation = NSTextField()
+    let screen = SharedDisplay()
+    let standalone = CommandLine.arguments.contains("--screen")
+    let share = NSButton(checkboxWithTitle: "共享整个屏幕（含其他窗口和通知）", target: nil, action: nil)
+    let clicks = NSButton(checkboxWithTitle: "允许语音跨应用点击", target: nil, action: nil)
     let toggle = NSButton()
     let stop = NSButton()
+    let clickTag = Int64.random(in: 1...Int64.max)
+    var pending: String?
+    var marker: NSPanel?
     var connected = false, paused = false, finished = false
     var monitor: Any?
     var bounds = CGRect.zero
@@ -49,7 +60,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
 
     func show(_ info: [String: String]) {
         let live = info["mode"] == "background"
-        if live { window.setContentSize(NSSize(width: 450, height: 320)) }
+        window.setContentSize(NSSize(width: 450, height: live ? 356 : 288))
         window.title = "DSH-SkyDive   ·   SeedRealtime   ·   " + (live ? "后台操作" : "仅预览")
         window.delegate = self
         window.level = .floating
@@ -80,7 +91,20 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             view.frame = NSRect(x: x, y: y, width: w, height: h)
             window.contentView?.addSubview(view)
         }
-        put(title, 20, live ? 279 : 211, 410, 24)
+        if standalone {
+            window.title = "DSH-SkyDive   ·   实时语音"
+            title.stringValue = "与豆包一起看屏幕"
+            detail.stringValue = "开始后麦克风和所选屏幕画面将发至豆包，按时长计费。\n开启点击后，说「点击…」可操作这块屏幕。注意误点。\n接管会暂停点击，仍在共享。结束会话可停止共享。"
+            share.state = .on
+            share.isEnabled = false
+            share.title = "整屏共享（含通知）"
+            clicks.target = self
+            clicks.action = #selector(updateChoice)
+            put(clicks, 211, 181, 220, 26)
+            updateChoice()
+        }
+        put(share, 20, live ? 249 : 181, standalone ? 190 : 410, 26)
+        put(title, 20, live ? 315 : 247, 410, 24)
         put(detail, 20, live ? 213 : 145, 410, 60)
         if live {
             let label = NSTextField(labelWithString: "允许提前点击")
@@ -98,9 +122,29 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         put(status, 20, 62, 410, 22)
         put(toggle, 158, 14, 150, 35)
         put(stop, 310, 14, 124, 35)
+        screen.selected = { [weak self] ok in
+            guard let self, !self.finished else { return }
+            if ok {
+                self.window.title = "DSH-SkyDive   ·   整屏共享" + (self.clicks.state == .on ? "   ·   允许点击" : "")
+                self.microphone()
+            } else {
+                self.status.stringValue = "未选择屏幕，未连接"
+                self.toggle.isEnabled = true
+                self.share.isEnabled = !self.standalone
+                self.clicks.isEnabled = true
+                self.navigation.isEnabled = true
+            }
+        }
+        screen.ended = { [weak self] in self?.finish() }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(finish),
+            name: NSWorkspace.screensDidSleepNotification, object: nil)
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc func updateChoice() {
+        toggle.title = clicks.state == .on ? "开始并允许点击" : "开始语音看屏"
     }
 
     @objc func startOrPause() {
@@ -115,18 +159,37 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             status.stringValue = "请填写以打开、查看、展开或转到开头的按钮名，或留空。"
             return
         }
+        if standalone && clicks.state == .on && !AXIsProcessTrusted() {
+            let option = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            _ = AXIsProcessTrustedWithOptions([option: true] as CFDictionary)
+            status.stringValue = "请在辅助功能中允许此面板后再点开始，或关闭点击。"
+            return
+        }
+        share.isEnabled = false
+        clicks.isEnabled = false
         navigation.isEnabled = false
         toggle.isEnabled = false
+        if share.state == .on {
+            status.stringValue = "请在系统选择器中选择一块屏幕…"
+            screen.choose()
+        } else { microphone() }
+    }
+
+    func microphone() {
+        let button = navigation.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         status.stringValue = "正在检查麦克风权限…"
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
                 guard !self.finished else { return }
-                guard granted else { self.status.stringValue = "没有麦克风权限，请结束会话。"; return }
+                guard granted else { self.screen.stop(); self.status.stringValue = "没有麦克风权限，请结束会话。"; return }
                 do {
                     try self.audio.prepare()
-                    self.status.stringValue = "正在连接，等待 DSH 授权…"
-                    send(["event": "start", "earlyButton": button])
+                    self.status.stringValue = "正在连接豆包…"
+                    send(["event": "start", "earlyButton": button,
+                          "video": self.share.state == .on ? "display" : "window",
+                          "clicks": self.standalone && self.clicks.state == .on ? "yes" : "no"])
                 } catch {
+                    self.screen.stop()
                     self.audio.stop()
                     self.status.stringValue = "无法启动双工音频，请检查输入和输出设备。"
                 }
@@ -136,6 +199,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
 
     func setPaused(_ value: Bool) {
         paused = value
+        if paused { cancelPoint() }
         anchor = nil
         audio.flush()
         toggle.title = value ? "继续操作" : "接管"
@@ -145,13 +209,27 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     func handle(_ info: [String: String]) {
         guard !finished else { return }
         if info["app"] != nil { show(info) }
+        if info["display"] != nil && connected && share.state == .on { screen.frame() }
+        if info["cancelPoint"] != nil { cancelPoint() }
+        if let token = info["point"] { point(token, info) }
         if info["ready"] != nil {
             connected = true
             toggle.isEnabled = true
             audio.begin()
             setPaused(false)
-            monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .mouseMoved]) { [weak self] event in
-                guard let self, !self.paused, let point = event.cgEvent?.location else { return }
+            monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .mouseMoved, .keyDown]) { [weak self] event in
+                guard let self else { return }
+                if event.type == .keyDown {
+                    if event.keyCode == 53 { self.finish() }
+                    return
+                }
+                guard !self.paused, let point = event.cgEvent?.location else { return }
+                if self.standalone {
+                    if event.type != .mouseMoved && event.cgEvent?.getIntegerValueField(.eventSourceUserData) != self.clickTag {
+                        self.cancelPoint()
+                    }
+                    return
+                }
                 guard self.bounds.contains(point) else { self.anchor = nil; return }
                 if event.type == .mouseMoved {
                     let origin = self.anchor ?? point
@@ -170,10 +248,58 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         if !paused, let sound = info["play"] { audio.play(sound) }
     }
 
+    func cancelPoint() {
+        marker?.orderOut(nil)
+        marker = nil
+        if let id = pending { send(["event": "point", "id": id, "status": "interrupted"]) }
+        pending = nil
+    }
+
+    func point(_ token: String, _ info: [String: String]) {
+        func reject() { send(["event": "point", "id": token, "status": "blocked"]) }
+        guard standalone, connected, !paused, pending == nil, clicks.state == .on,
+              let x = Int(info["x"] ?? ""), let y = Int(info["y"] ?? ""),
+              let location = screen.point(x: x, y: y), let owner = permittedTarget(location) else { reject(); return }
+        let top = CGDisplayBounds(CGMainDisplayID()).height
+        let frame = NSRect(x: location.x - 16, y: top - location.y - 16, width: 32, height: 32)
+        let ring = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        ring.isOpaque = false
+        ring.backgroundColor = .clear
+        ring.ignoresMouseEvents = true
+        ring.level = .statusBar
+        ring.contentView?.wantsLayer = true
+        ring.contentView?.layer?.cornerRadius = 16
+        ring.contentView?.layer?.borderWidth = 3
+        ring.contentView?.layer?.borderColor = NSColor.systemBlue.cgColor
+        ring.orderFrontRegardless()
+        marker = ring
+        pending = token
+        status.stringValue = "准备点击蓝圈位置 · 按 Esc 结束"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+            guard self.pending == token else { return }
+            self.marker?.orderOut(nil)
+            self.marker = nil
+            self.pending = nil
+            guard !self.finished, !self.paused, self.screen.point(x: x, y: y) == location,
+                  let element = permittedTarget(location), CFEqual(owner, element),
+                  let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: location, mouseButton: .left),
+                  let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: location, mouseButton: .left)
+            else { reject(); return }
+            for event in [down, up] {
+                event.setIntegerValueField(.eventSourceUserData, value: self.clickTag)
+                event.setIntegerValueField(.mouseEventClickState, value: 1)
+                event.post(tap: .cghidEventTap)
+            }
+            send(["event": "point", "id": token, "status": "dispatched"])
+        }
+    }
+
     @objc func finish() {
         guard !finished else { return }
         finished = true
         if let monitor { NSEvent.removeMonitor(monitor) }
+        cancelPoint()
+        screen.stop()
         send(["event": "finish"])
         audio.stop()
         NSApp.terminate(nil)

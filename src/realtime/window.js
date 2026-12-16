@@ -48,9 +48,13 @@ export function windowDriver(base, readAttachment) {
       await call('getState', { appHandle: selected.appHandle, windowId, ...treeLimits }, signal)
       return visible[0]
     },
-    async capture(target, signal) {
+    async check(target, signal) {
       const { appHandle, windowId } = await driver.connect(target, signal, { calls: 0 })
       await call('getState', { appHandle, windowId, ...treeLimits }, signal)
+      return { appHandle, windowId }
+    },
+    async capture(target, signal) {
+      const { appHandle, windowId } = await driver.check(target, signal)
       const image = await call('screenshot', { appHandle, windowId }, signal)
       if ((image.windowId !== undefined && image.windowId !== windowId) ||
           (image.appHandle !== undefined && image.appHandle !== appHandle)) throw new Error('Wrong screenshot target')

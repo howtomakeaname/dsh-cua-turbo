@@ -169,3 +169,88 @@ test('only the panel can arm a local shortcut, and only in background mode', asy
   assert.equal(result.turns[0].source, 'local-navigation')
   assert.ok(!JSON.stringify(result).includes('打开详情'))
 })
+
+test('display sharing is local to the panel and cannot grant global clicks to a DSH tool', async () => {
+  assert.throws(() => validateRealtime({ ...target, video: 'display' }))
+  const p = await panel()
+  p.child.stdout.write('{"event":"start","video":"display","clicks":"no"}\n')
+  await once(p.child.stdin, 'data')
+  await once(p.child.stdin, 'data')
+  assert.equal(p.ui.at(-1).display, 'next')
+  assert.equal(p.d.calls.some(c => c.method === 'screenshot'), false)
+  packet(p.child, 'jpeg', '/9j/')
+  packet(p.child, 'finish')
+  assert.equal((await p.result).video, 'display')
+  const q = await panel()
+  const denied = assert.rejects(q.result, /Invalid sharing mode/)
+  q.child.stdout.write('{"event":"start","video":"display","clicks":"yes"}\n')
+  await denied
+})
+
+test('standalone visual clicks require consent, a current frame and one explicit completed utterance', async () => {
+  for (const clicks of ['yes', 'no']) {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(),
+      kill() { this.killed = true; this.stdout.end() },
+    })
+    const ui = []
+    let rx, tools
+    child.stdin.on('data', chunk => ui.push(JSON.parse(chunk)))
+    const result = realtimeSession({ ...target, mode: 'preview' }, null, AbortSignal.timeout(4000), metrics(), {
+      standalone: true, open: async () => child, lookup: async () => 'private',
+      connect({ onEvent, initial }) {
+        rx = onEvent
+        tools = initial.session.tools
+        queueMicrotask(() => rx({ type: 'session.created' }))
+        return { close() {}, send() {}, image: () => true }
+      },
+    })
+    await once(child.stdin, 'data')
+    const emit = e => child.stdout.write(JSON.stringify(e) + '\n')
+    emit({ event: 'start', video: 'display', clicks })
+    await once(child.stdin, 'data')
+    await once(child.stdin, 'data')
+    assert.deepEqual(tools.map(t => t.name), clicks === 'yes' ? ['click_1'] : [])
+    const click = (call_id, turn, x = 50) => rx({ type: 'response.function_call_arguments.done',
+      items: [{ call_id, name: 'click_' + turn, arguments: JSON.stringify({ label: '目录', x, y: 330 }) }] })
+    const speech = () => rx({ type: heard })
+    const final = transcript => rx({ type: 'conversation.item.input_audio_transcription.completed', transcript })
+    const points = () => ui.filter(row => row.point)
+    speech()
+    final('点击目录')
+    click('stale', 1)
+    await delay(5)
+    assert.deepEqual(points(), [])
+    packet(child, 'jpeg', '/9j/')
+    await delay(5)
+    speech()
+    final('不要点击目录')
+    click('negative', 2)
+    await delay(5)
+    speech()
+    click('invalid', 3, -2)
+    click('valid', 3)
+    rx({ type: 'input_audio_buffer.committed' })
+    await delay(5)
+    assert.deepEqual(points(), [])
+    final('帮我点击目录')
+    await delay(5)
+    if (clicks === 'yes') {
+      const [request] = points()
+      assert.equal(request.x, '50')
+      emit({ event: 'point', id: request.point, status: 'dispatched' })
+      await delay(5)
+      click('duplicate', 3)
+      await delay(5)
+      assert.equal(points().length, 1)
+      speech()
+      final('点击返回')
+      click('aborted', 4)
+      await delay(5)
+      rx({ type: 'response.canceled' })
+      assert.equal(ui.find(row => row.cancelPoint).cancelPoint, points()[1].point)
+    } else assert.deepEqual(points(), [])
+    packet(child, 'finish')
+    assert.equal((await result).metrics.dispatched, clicks === 'yes' ? 1 : 0)
+  }
+})

@@ -16,6 +16,12 @@ export const instructions = [
 const text = { type: 'string', minLength: 1, maxLength: 256 }
 const list = items => ({ type: 'array', items, maxItems: 6 })
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
+const point = { type: 'integer', minimum: 0, maximum: 1000 }
+const screenTools = {
+  click: ['仅按用户明确的点击要求单击一次。以整个共享屏幕宽高为 1000，左上角为 (0,0)，右下角为 (1000,1000)。选择目标中心。', object({
+    label: text, x: point, y: point,
+  }, ['label', 'x', 'y'])],
+}
 const tools = {
   inspect: ['查看当前窗口的可见控件，可选按文字筛选。', object({ query: text })],
   wait: ['等待指定文字出现并返回最新窗口状态。', object({ until: text }, ['until'])],
@@ -32,6 +38,7 @@ const tools = {
 // Validate the same small schema sent to the model before compiling anything.
 // Window identifiers, permission modes and free-form programs are never tools.
 function valid(schema, value) {
+  if (schema.type === 'integer') return Number.isInteger(value) && value >= schema.minimum && value <= schema.maximum
   if (schema.type === 'string') return typeof value === 'string' &&
     (schema.enum ? schema.enum.includes(value) : value.trim() && value.length <= schema.maxLength &&
       !/[\u0000-\u001f\u007f\u2028\u2029]/u.test(value))
@@ -42,10 +49,11 @@ function valid(schema, value) {
       Object.hasOwn(schema.properties, k) && valid(schema.properties[k], value[k]))
 }
 
-function request(target, name, raw) {
+function request(target, name, raw, tools) {
   if (!Object.hasOwn(tools, name) || typeof raw !== 'string' || raw.length > 8192) throw new Error()
   const args = JSON.parse(raw)
   if (!valid(tools[name][1], args)) throw new Error()
+  if (name === 'click') return { op: 'click', ...args }
   if (name === 'inspect') return { ...target, op: 'observe', ...args }
   if (name === 'wait') return { ...target, op: 'watch', ...args, timeoutMs: 8000 }
   if (name === 'navigate') {
@@ -64,13 +72,14 @@ export function validNavigationButton(title) {
     !/保存|删除|提交|支付|购买|确认|发送|授权|发布|安装|允许|分享|密码|密钥|转账|注销|退出|清空|重置/.test(title)
 }
 
-export function createActions({ target, signal, execute, send, feedback, stats, earlyButton }) {
+export function createActions({ target, signal, execute, send, feedback, stats, earlyButton, screen, prompt = instructions }) {
+  const available = screen ? (screen.enabled ? screenTools : {}) : tools
   if (earlyButton && !validNavigationButton(earlyButton)) throw new Error('Expected one navigation button title')
   let revision = 1, active, heard = false, paused = false
   let utterance, invalidated = false, waiting, interruptedWait, previous, handled = false, local = false
-  let candidate, navigationStatus
+  let candidate, navigationStatus, requestedClick = false
   const seen = new Set(), turns = [], start = performance.now()
-  const definitions = () => Object.entries(tools).map(([name, [description, parameters]]) => ({
+  const definitions = () => Object.entries(available).map(([name, [description, parameters]]) => ({
     type: 'function', name: name + '_' + revision, description, parameters,
   }))
   // The wire protocol doesn't guarantee a response ID on calls. Rotate tool
@@ -80,11 +89,12 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     active?.abort()
     revision++
     invalidated = true
+    if (screen && !screen.enabled) return
     const next = definitions()
     send({ type: 'session.update', session: {
       model: '1.3.0.0', tools: next,
-      instructions: instructions + ' 上轮任务已结束，忽略旧目标。当前可调用 ' + next.map(t => t.name).join('、') +
-        '。如用户要求点击按钮，必须先调用 apply_' + revision + ' 并传 button，工具自己会验证按钮状态。',
+      instructions: prompt + ' 上轮任务已结束，忽略旧目标。当前可调用 ' + next.map(t => t.name).join('、') +
+        (screen ? '。' : '。如用户要求点击按钮，必须先调用 apply_' + revision + ' 并传 button，工具自己会验证按钮状态。'),
     } })
   }
   function pause(value) {
@@ -101,12 +111,18 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     previous = interruptedWait
     interruptedWait = undefined
     candidate = navigationStatus = undefined
-    handled = local = false
+    handled = local = requestedClick = false
     invalidated = false
     heard = true
     utterance = new AbortController()
   }
-  function committed() {
+  function committed(transcript) {
+    if (screen && utterance) {
+      requestedClick = typeof transcript === 'string' && transcript.length <= 180 &&
+        /^(?:请|现在|帮我|麻烦|你|先|再|直接|在|给我|，|\s)*(?:点击|点开|点一下|单击|点|打开|切换到|选择|click\b|open\b).+/iu.test(transcript) &&
+        !/不|别|取消|停止|暂停|能否|怎么|如何|[?？]|付款|支付|购买|删除|授权|同意|允许|发送|提交|密码|密钥|发布|安装|转账|确认|don't|do not|stop|cancel|delete|pay|send|purchase|allow|grant|submit/i.test(transcript)
+    }
+
     utterance?.abort()
     utterance = undefined
   }
@@ -121,7 +137,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
   // resolved locally. Never infer a positive command from a partial caption,
   // an arbitrary sentence or a different old target.
   function correction(transcript) {
-    if (!previous || active || !heard || invalidated || paused || handled || local || signal.aborted) return
+    if (screen || !previous || active || !heard || invalidated || paused || handled || local || signal.aborted) return
     const match = /^(?:改一下[，, ]*)?(?:不要|别)(?:再)?点击?\s*([\p{L}\p{N}]{1,32}?)了?[，, ]+(?:直接|改为|改成|改)?点击?\s*([\p{L}\p{N}]{1,32})[。.!！]?$/u.exec(transcript.trim())
     if (!match || match[1] === match[2] ||
         ![match[1], match[1] + '可用', match[1] + '已就绪'].includes(previous)) return
@@ -178,7 +194,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
         if (!tool) continue
         const name = tool.name.split('_')[0]
         let args
-        try { args = request(target, name, payload.arguments) } catch { continue }
+        try { args = request(target, name, payload.arguments, available) } catch { continue }
         // A late model call can repeat the local navigation with a new ID,
         // even as part of a longer plan. Return the original status only for
         // the exact same request. Do not replay a prefix or assume success.
@@ -192,7 +208,8 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
             continue
           }
         }
-        if (args.op === 'act') handled = true
+        if (screen && handled) continue
+        if (args.op === 'act' || screen) handled = true
         waiting = name === 'wait' ? args.until : undefined
         const current = metrics(), offset = performance.now() - start
         feedback(name)
@@ -203,7 +220,12 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
             await waitForCommit(combined)
           }
           combined.throwIfAborted()
-          const output = await execute(args, combined, current)
+          if (screen) {
+            await waitForCommit(combined)
+            combined.throwIfAborted()
+            if (!requestedClick) throw new Error('Explicit click request required')
+          }
+          const output = screen ? await screen.click(args, combined, current) : await execute(args, combined, current)
           combined.throwIfAborted()
           result.status = output.status
           result.visible = output.tree?.slice(0, 1800)
