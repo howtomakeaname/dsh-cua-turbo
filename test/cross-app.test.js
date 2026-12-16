@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { grade, request, tasks, validateInitial } from '../bench/cross-app/cases.js'
 import { guard } from '../bench/cross-app/host.js'
+import { comparison } from '../bench/cross-app/report.js'
 import { score } from '../bench/online/report.js'
 
 function fixture(task, index = 0) {
@@ -190,4 +191,51 @@ test('labeled inputs clarify the source without leaking answers in the user requ
     request(spec, apps, 'flow', { activate: true }).replace('cua_flow', 'cua_run_code'),
     request(spec, apps, 'builtin', { activate: true }),
   )
+})
+
+test('an early failure or a missing acknowledgement can never win paired completion time', () => {
+  const route = {
+    suite: 'cross-app',
+    tasks: ['alpha', 'beta', 'gamma'],
+    repetitions: 1,
+    groups: ['builtin', 'flow'],
+  }
+  const lines = ['ROUTE ' + JSON.stringify(route)]
+  for (const task of route.tasks)
+    for (const group of route.groups) {
+      const ok = task === 'alpha' || group === 'builtin'
+      const ack = task === 'beta' && !ok ? null : 10
+      lines.push(
+        'TRIAL ' +
+          JSON.stringify({
+            task,
+            group,
+            pair: 1,
+            tools: ['tool'],
+            denied: [],
+            ops: [],
+            requiredSaves: 1,
+            required: 1,
+            completed: Number(ok),
+            correct: ok,
+            success: ok,
+            claimed: true,
+            preserved: true,
+            sourceIntact: true,
+            adherent: true,
+            firstMs: 9,
+            firstReceiptMs: ack,
+            totalMs: group === 'builtin' ? 200 : ok ? 120 : 60,
+            lastSaveMs: ok ? 100 : null,
+          }),
+      )
+    }
+  const data = comparison(lines.join('\n'))
+  assert.equal(data.arms.flow.falseDone, 2)
+  assert.equal(data.arms.flow.firstReceiptMs.n, 2)
+  assert.equal(data.firstReceipt.bothPassed, 2)
+  assert.equal(data.completion.bothPassed, 1)
+  assert.equal(data.completion.medianDeltaMs, -80)
+  assert.equal(data.saved.bothPassed, 1)
+  assert.throws(() => comparison(lines.slice(0, -1).join('\n')))
 })
