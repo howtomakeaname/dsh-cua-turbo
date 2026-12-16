@@ -92,7 +92,7 @@ function feedback(result) {
       /\] AXButton [^"\n]*"(?:取消|Cancel)"/.test(result.tree)) {
     return '当前对话框已打开。只读任务直接从当前树取值后取消，勿保存。已授权修改用一次 apply 合并 fields 与 submit。返回列表后，用一次 apply 的 items 处理剩余同类目标，不要逐条点击。Check for completion before any further input.'
   }
-  if (result.table) return 'Computed read-only from the observed source. Check columns, selected rows and totals against the goal before copying any result.'
+  if (result.table) return 'Compare table.applied to every condition in the original goal. Each query starts from the full source, not the previous result. If any condition is missing, recompute once with all filters together. Copy rows, count and sums only from the same verified result.'
   if (result.status === 'observed' && result.columns) {
     return 'Delimited table detected. For calculations or filtering call observe again on this source with table. Available operations in order: latest=[key,version], where=[[column,value],...], subtract=[left,right,newName], above=[column,"0"], sort=[column,"desc"]. Use exact headings and only the operations the user needs. Returns count, rows and sums. Do not calculate aggregates mentally.'
   }

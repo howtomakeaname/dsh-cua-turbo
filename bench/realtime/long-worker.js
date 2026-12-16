@@ -26,6 +26,8 @@ export function apply(ctx) {
     if (exec.name !== 'cua_flow') return
     const value = result.value
     log('receipt', { error: !!result.isError, status: value?.status, metrics: value?.metrics,
+      ...(value?.table && { selection: { filters: value.table.applied, count: value.table.count,
+        firstColumn: value.table.rows.map(row => row[0]), sums: value.table.sums } }),
       windows: value?.windows?.map(({title,bounds,isOnScreen,windowId}) => ({ title, bounds, isOnScreen, windowId })),
       ops: value?.trace?.map(t => t.op), ...(result.isError && { reason: String(
         result.error?.message ?? result.content?.[0]?.text ?? '').slice(0, 180) }) })

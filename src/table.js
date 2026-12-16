@@ -22,7 +22,9 @@ function validTuple(pair, size) {
 
 export function validateTable(spec) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec) ||
-      Object.keys(spec).some(key => !Object.hasOwn(tableSchema.properties, key))) throw new Error('Invalid table query')
+      Object.keys(spec).some(key => !Object.hasOwn(tableSchema.properties, key))) {
+    throw new Error('Invalid table query. Use only latest, where, subtract, above and sort. Count and sums are automatic. Keep all requested filters in one query.')
+  }
   for (const [key, value] of Object.entries(spec)) {
     if (key === 'where') {
       if (!Array.isArray(value) || value.length > 16 || value.some(pair => !validTuple(pair, 2))) {
@@ -142,5 +144,5 @@ export function evaluateTable(table, spec) {
   }
   const sums = Object.fromEntries(columns.flatMap((label, i) =>
     rows.length && rows.every(r => decimal.test(r[i])) ? [[label, format(rows.reduce((n, r) => n + units(r[i]), 0n))]] : []))
-  return { sourceCount: table.rows.length, retained, count: rows.length, columns, rows, sums }
+  return { applied: spec, sourceCount: table.rows.length, retained, count: rows.length, columns, rows, sums }
 }

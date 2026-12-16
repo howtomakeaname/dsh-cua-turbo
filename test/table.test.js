@@ -14,6 +14,7 @@ test('version wins before filtering, then decimal subtraction, filtering, orderi
   const table = parseTable(data)
   const result = evaluateTable(table, query)
   assert.equal(result.sourceCount, 6)
+  assert.deepEqual(result.applied, query)
   assert.equal(result.retained, 4)
   assert.equal(result.count, 2)
   assert.deepEqual(result.rows.map(row => row[0]), ['B', 'A'])
