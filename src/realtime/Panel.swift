@@ -212,7 +212,8 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             scope.setAccessibilityLabel("语音电脑任务模式")
             scope.toolTip = "全局任务可操作多个应用。单窗优先让已知应用直接执行。"
             if !hosted {
-                detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n执行任务时默认允许访问和操作所有应用。\n接管时仍在共享，点「结束」停止共享。"
+                scope.addItem(withTitle: "语音直达 · 每句执行")
+                detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n任务默认允许操作所有应用，说完前可先打开应用。\n接管时仍在共享，点「结束」停止共享。"
             }
             put(scope, 242, 179, 192, 32)
             toggle.keyEquivalent = ""
@@ -319,6 +320,11 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    var voiceMode: String {
+        if clicks.state == .off { return "off" }
+        return scope.indexOfSelectedItem == 2 ? "direct" : scope.indexOfSelectedItem == 0 ? "global" : "auto"
+    }
+
     @objc func updateChoice() {
         if !standalone {
             clicks.isEnabled = share.state == .on
@@ -332,13 +338,12 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         if connected {
             guard !hosted else { return }
             cancelPoint()
-            let mode = clicks.state == .off ? "off" : scope.indexOfSelectedItem == 0 ? "global" : "auto"
-            send(["event": "scope", "mode": mode])
+            send(["event": "scope", "mode": voiceMode])
             window.title = "SkyDive   ·   整屏共享" + (clicks.state == .on ? "   ·   允许操作" : "")
             setPaused(paused)
             return
         }
-        toggle.title = clicks.state == .on ? "开始并允许操作" : "仅看屏和对话"
+        toggle.title = voiceMode == "direct" ? "开始逐句执行" : clicks.state == .on ? "开始并允许操作" : "仅看屏和对话"
     }
 
     @objc func submitTask() {
@@ -451,7 +456,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                           "clicks": self.clicks.state == .on ? "yes" : "no"]
                     options["voice"] = self.voice.selectedItem?.representedObject as? String
                     if self.standalone && self.clicks.state == .on {
-                        options["scope"] = self.scope.indexOfSelectedItem == 0 ? "global" : "auto"
+                        options["scope"] = self.voiceMode
                     }
                     send(options)
                 } catch {
@@ -473,7 +478,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         toggle.title = value ? "继续操作" : "接管"
         status.stringValue = value ? "已接管 · 仍在共享音视频" : "正在聆听 · 可直接说话"
         if standalone {
-            let mode = clicks.state == .off ? "仅看屏" : scope.indexOfSelectedItem == 0 ? "全局任务" : "单窗优先"
+            let mode = voiceMode == "direct" ? "每句执行" : clicks.state == .off ? "仅看屏" : scope.indexOfSelectedItem == 0 ? "全局任务" : "单窗优先"
             barText.stringValue = value ? "SkyDive  ·  已接管" : "SkyDive  ·  " + mode
             hint.stringValue = value ? "仍在共享 · 点右侧 × 结束" :
                 clicks.state == .off ? "正在聆听 · 未启用语音操作" : "正在聆听 · 可随时打断"

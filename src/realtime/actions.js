@@ -35,6 +35,15 @@ const globalTools = {
   ...clientTools,
   computer_use: ['执行完整电脑任务，包括跨应用、表格、文档和浏览器界面操作。只传 {}，本机会接收用户原话并定位应用。', object({})],
 }
+
+// Only a completed launch clause can run ahead of the speaker. No URL,
+// keystroke, search or free-form parameter may come from a partial caption.
+function launchClause(value) {
+  const clause = /^(?:请|麻烦)?(?:你)?(?:帮我|给我)?(?:先)?(?:打开|启动|调出|切到|切换到)(?:一下)?(?:我的)?(googlechrome|chrome|谷歌浏览器|飞书|lark|safari|计算器|文本编辑|备忘录|日历)(?:浏览器)?[，,。 ]*(?:然后|接着|再帮我|之后|接下来)/u
+  const match = clause.exec(value)
+  if (!match || /别|不|算了|等一下|举例|比如|怎么|如何|取消|停止|暂停|[?？]/u.test(value)) return
+  return match[1] === 'googlechrome' ? 'chrome' : match[1]
+}
 const tools = {
   inspect: ['查看当前窗口的可见控件，可选按文字筛选。', object({ query: text })],
   wait: ['等待指定文字出现并返回最新窗口状态。', object({ until: text }, ['until'])],
@@ -122,7 +131,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
   let candidate, navigationStatus
   let transcript, opened, partial, prior, speechAt, finalAt, follow, constrained
   const seen = new Set(), turns = [], start = performance.now()
-  const definitions = () => Object.entries(available).map(([name, [description, parameters]]) => ({
+  const definitions = (localCall = false) => Object.entries(screen?.direct && !localCall ? {} : available).map(([name, [description, parameters]]) => ({
     type: 'function', name: name + '_' + revision, description, parameters,
   }))
   // The wire protocol doesn't guarantee a response ID on calls. Rotate tool
@@ -176,6 +185,12 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     if (next === partial) return
     prior = partial && next.startsWith(partial) ? partial : undefined
     partial = next
+    if (!screen.enabled || !screen.streamLaunch || !prior || opened || active || handled ||
+        constrained || signal.aborted) return
+    const app = launchClause(next)
+    if (!app || launchClause(prior) !== app) return
+    screen.track(accept([{ call_id: 'launch-' + revision, name: 'open_app_' + revision,
+      arguments: JSON.stringify({ app }) }], 'local-launch'))
   }
   function earlyOpen(app) {
     // A complete launch tool plus two growing hypotheses naming the app.
@@ -186,6 +201,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
       !/别|不|算了|等等|举例|比如|怎么|如何|取消|停止|暂停|[?？]|don['’]?t|never|cancel|stop|example|howto/i.test(partial)
   }
   function committed(final) {
+    if (screen?.task && transcript) return
     if (typeof final === 'string' && final.length <= 2000) {
       transcript = final.trim()
       finalAt = performance.now()
@@ -196,6 +212,12 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     continueAfterLaunch()
   }
   function continueAfterLaunch() {
+    if (screen?.direct && screen.enabled && transcript && heard && !follow && !handled &&
+        !active && !invalidated && !paused && !signal.aborted) {
+      screen.track(accept([{ name: 'computer_use_' + revision, arguments: '{}',
+        call_id: 'direct-' + revision }], 'direct'))
+      return
+    }
     if (!screen?.follow || !opened || !transcript || follow || active || handled ||
         signal.aborted || paused || invalidated) return
     const epoch = revision
@@ -275,7 +297,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
           continue
         }
         const payload = item.function ?? item
-        const tool = definitions().find(t => t.name === payload.name)
+        const tool = definitions(!remote).find(t => t.name === payload.name)
         if (!tool) continue
         const name = tool.name.replace(/_\d+$/, '')
         if (constrained && name !== 'computer_use') continue
@@ -309,7 +331,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
           combined.throwIfAborted()
           let output
           if (args.op === 'computer_use') {
-            const early = name === 'open_app' && earlyOpen(args.app)
+            const early = source === 'local-launch' || (name === 'open_app' && earlyOpen(args.app))
             if (!early) await waitForCommit(combined)
             combined.throwIfAborted()
             if (!early && !transcript) throw new Error('Missing final user request')

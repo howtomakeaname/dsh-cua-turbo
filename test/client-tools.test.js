@@ -100,6 +100,60 @@ test('an identified single window receives the entire user goal', async () => {
   assert.equal(jobs[0].task.transcript, '请把报告标题改为每周进展，然后保存')
 })
 
+function liveDesktop(options = {}) {
+  const calls = [], pending = []
+  const actions = createActions({ stats: metrics(), signal: new AbortController().signal, feedback() {}, send() {},
+    screen: { enabled: true, direct: true, streamLaunch: true, globalTasks: true, track: p => pending.push(p),
+      async task(args) { calls.push(args); return { status: 'dispatched' } }, ...options } })
+  actions.speech()
+  return { actions, calls, pending }
+}
+
+test('a stable explicit opening clause can launch while the rest of a direct task is still being spoken', async () => {
+  const { actions, calls, pending } = liveDesktop()
+  assert.deepEqual(actions.definitions(), [])
+  actions.hypothesis('请先打开 Chrome，然后')
+  assert.equal(calls.length, 0)
+  actions.hypothesis('请先打开 Chrome，然后看下')
+  assert.deepEqual(calls.map(c => c.kind), ['open'])
+  const goal = '请先打开 Chrome，然后看下标题并去飞书里查找'
+  actions.committed(goal)
+  actions.committed(goal)
+  await Promise.all(pending)
+  await actions.accept([{ name: 'computer_use_1', call_id: 'late', arguments: '{}' }])
+  assert.deepEqual(calls.map(c => c.kind), ['open', 'task'])
+  assert.equal(calls[1].opened, 'chrome')
+  assert.equal(calls[1].transcript, goal)
+})
+
+test('direct mode dispatches once on final ASR without a Seed call, never after takeover', async () => {
+  for (const paused of [true, false]) {
+    const { actions, calls, pending } = liveDesktop()
+    actions.hypothesis('查一下飞书')
+    actions.committed()
+    if (paused) actions.pause(true)
+    actions.committed('查一下飞书里的测试用例')
+    await Promise.all(pending)
+    assert.equal(calls.length, paused ? 0 : 1)
+  }
+})
+
+test('never launch on a suggestion, changed app, missing consent, single partial or negative clause', () => {
+  for (const [first, next, options] of [
+    ['比如打开飞书，然后', '比如打开飞书，然后看'],
+    ['打开飞书，然后', '打开飞书，然后不要动'],
+    ['打开飞书，然后', '打开日历，然后看'],
+    ['打开飞书，然后', '打开飞书，然后'],
+    ['打开飞书，然后', '打开飞书，然后看', { enabled: false }],
+    ['打开飞书，然后', '打开飞书，然后看', { streamLaunch: false }],
+  ]) {
+    const { actions, calls } = liveDesktop(options)
+    actions.hypothesis(first)
+    actions.hypothesis(next)
+    assert.deepEqual(calls, [])
+  }
+})
+
 test('global voice tasks cannot be narrowed to the first app or split into duplicate inputs', async () => {
   assert.deepEqual(setup(false, true).actions.definitions(), [])
   const { actions, jobs, call } = setup(true, true)
