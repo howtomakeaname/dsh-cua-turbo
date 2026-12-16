@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
+import { prepareBatch } from '../src/batch.js'
 import { command } from '../src/commands.js'
 import { validate } from '../src/run.js'
 import { validateRealtime } from '../src/realtime/session.js'
@@ -125,12 +126,13 @@ test('multiline examples and individual command samples match the public grammar
         if (args.op === 'voice') validateVoice(args)
         else if (args.op === 'realtime') validateRealtime(args)
         else if (args.op === 'skydive') validateBar(args)
+        else if (args.op === 'batch') prepareBatch(args)
         else validate(compile(args))
       }, path + ' ' + body)
       covered.add(args.op)
     }
   }
-  for (const op of ['windows', 'observe', 'watch', 'act', 'apply', 'task', 'history', 'voice', 'realtime', 'skydive']) {
+  for (const op of ['windows', 'observe', 'watch', 'act', 'apply', 'batch', 'task', 'history', 'voice', 'realtime', 'skydive']) {
     assert.ok(covered.has(op), 'Missing example for ' + op)
   }
   const samples = read('docs/reference.md').match(/^```text\n([\s\S]*?)\n```$/m)
