@@ -1,10 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { evidence, failedReceipt, outcome, windowTask, withinBudget, localConsent } from '../src/client/receipt.js'
+import { evidence, failedReceipt, outcome, windowTask, withinBudget, localConsent, timeline } from '../src/client/receipt.js'
 import { createDesktop } from '../src/client/controller.js'
 import { metrics } from '../src/run.js'
 
 const request = { app: 'Writer', goal: 'Edit the report and verify it' }
+test('display only real input acknowledgements and preserve a common time origin', () => {
+  const trace = { firstToolMs: 231, firstReadMs: 330, firstAckMs: 412, totalMs: 1620 }
+  assert.equal(timeline(undefined, 1), '')
+  assert.doesNotMatch(timeline(trace, 0), /输入/)
+  assert.match(timeline(trace, 1), /调工具 0.23s .*读窗口 0.33s .*首个输入回执 0.41s .*总计 1.62s/)
+})
 test('only the active standalone computer task grants private DSH requests', () => {
   const agent = {}
   for (const id of ['cua-app-access', 'cua-flow-action']) {

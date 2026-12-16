@@ -4,7 +4,7 @@ import { promisify } from 'node:util'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { startBackend } from './backend.js'
-import { outcome } from './receipt.js'
+import { outcome, timeline } from './receipt.js'
 
 const execute = promisify(execFile)
 const browsers = new Set(['Google Chrome', 'Safari', 'Firefox', 'Microsoft Edge', 'Arc', 'Brave Browser'])
@@ -159,13 +159,13 @@ export function createDesktop(notify, lifetime, {
         const receipt = kind === 'window'
           ? await request('window', { app, goal: transcript })
           : await request('task', goal)
-        const { summary, answer } = receipt
+        const { summary, answer, timing } = receipt
         status = summary ? outcome(summary) : 'no-call'
         const count = summary?.inputs ?? 0
         stats.dispatched = (stats.dispatched ?? 0) + count
         feedback = 'DSH 窗口回执 ' + (summary?.calls ?? 0) + ' 次，输入 ' + count + ' 次'
         if (summary?.stopped) feedback += summary.stopped === 'budget' ? '，已到调用上限，核对后再继续' : '，任务超时，请核对已执行的操作'
-        result = [feedback, answer && 'DSH 回复\n' + answer].filter(Boolean).join('\n')
+        result = [feedback, timeline(timing, count), answer && 'DSH 回复\n' + answer].filter(Boolean).join('\n')
       }
       signal.throwIfAborted()
       const titles = { prepared: '检索草稿 · 尚未发送', 'no-call': 'DSH 没有调用电脑工具',

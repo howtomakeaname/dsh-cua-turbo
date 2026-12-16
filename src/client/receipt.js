@@ -36,6 +36,17 @@ export function outcome(summary) {
   return summary.status === 'matched' && summary.calls === 1 ? 'matched' : 'dispatched'
 }
 
+// All offsets share the same worker clock, so they overlap. A transport
+// acknowledgement does not establish that the intended field changed.
+export function timeline(timing, inputs) {
+  if (!timing) return ''
+  const stages = [['firstToolMs', '调工具'], ['firstAppMs', '定位'], ['firstReadMs', '读窗口'],
+    ['firstAckMs', '首个输入回执'], ['totalMs', '总计']]
+  const parts = stages.filter(([key]) => Number.isFinite(timing[key]) && (key !== 'firstAckMs' || inputs > 0))
+    .map(([key, label]) => label + ' ' + (timing[key] / 1000).toFixed(2) + 's')
+  return parts.length ? '从 DSH 接收任务起 · ' + parts.join(' · ') : ''
+}
+
 // Allow longer runs after real progress. Repeated observations alone never
 // extend the budget. A limit or deadline must preserve earlier receipts.
 export function withinBudget(calls, summary) {

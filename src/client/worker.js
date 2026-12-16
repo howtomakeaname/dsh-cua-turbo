@@ -16,6 +16,9 @@ const guidance = [
   '跨窗口先各 observe 一次，复用返回的窗口、段落与控件。表格筛选计算用 observe.table，纯文本段落用一次 apply.replacements 修改并保存。',
   '应用名可能有转写偏差。定位失败时只能按用户提到的关键词用 apps 的 query 查找，目标不唯一就询问。',
   '单击一个已知的按钮只用 apply 的 submit 填按钮完整标题，省略 path。find 和 path 已经点击控件，不能再点一次。直接核对返回的窗口状态，禁止猜测 expect 文案。',
+  '需要执行时，每次 act、apply、task 显式传 mode="background"。act 的 plan 是换行分隔的 invoke ID、set ID 文本、key cmd+f、type 文本等命令，不要使用 typeText。',
+  '网页目录和链接优先 observe 后用 act 的 invoke ID，读返回的地址栏或标题核对跳转。树截断时也可用已核对的 ID。无需再让 task 搜索同一控件。不得重复点击或猜网址。',
+  '跨应用搜索时用 invoke 打开搜索框。若应用的焦点属于另一层窗口，读当前的搜索对话框。对已核对的可写搜索框用 set ID 关键词，禁止往聊天编辑器输入。不需要按回车发送。最多等一次结果，区分已输入、找到匹配项和结果未知。',
   '每次 table 都从原表开始。在同一次请求组合所有需要的条件，按 latest=[键,版本列]、where=[[列,值],…]、subtract=[被减列,减数列,新列]、above=[列,"0"]、sort=[列,"desc"] 顺序计算。写入前逐项核对 applied，必须从同一结果取 rows、count 和 sums，不可心算。保存后核对返回段落。',
   '多行同类对话框优先批量 apply。菜单按钮对应 AXRow 行名。标签未知时只探索首条，已知字段后剩余项必须合批，最多六项。参数示例如下，按实际界面替换标签。',
   '批量查阅传 path=["编辑"], items=[{"menu":"完整行名"},…], read=["字段名"], submit="取消"。从 completed 的 collected 读取值。',
@@ -55,8 +58,17 @@ export function apply(ctx) {
     const job = current
     if (!job?.agent || job.agent.session !== session) return
     if (event.type === 'tool/call') {
+      job.timing.firstToolMs ??= job.elapsed()
       if (!withinBudget(++job.calls, job.receipts.summary)) return job.stop('budget')
       emit({ id: job.id, progress: event.data.name === 'web_search' ? '正在检索' : '正在操作目标应用' })
+    }
+    if (event.type === 'tool/ptc-dispatch' && event.data.name === 'cua' && !event.data.isError) {
+      const method = event.data.arguments?.method
+      if (method === 'getApp') job.timing.firstAppMs ??= job.elapsed()
+      if (method === 'getState') job.timing.firstReadMs ??= job.elapsed()
+      if (['invoke', 'click', 'setValue', 'scroll', 'pressKey', 'paste', 'typeText', 'drag', 'selectText'].includes(method)) {
+        job.timing.firstAckMs ??= job.elapsed()
+      }
     }
     if (event.type === 'assistant/message') {
       const message = event.data.message.content.filter(c => c.type === 'text').map(c => c.text).join(' ')
@@ -88,14 +100,18 @@ export function apply(ctx) {
   }
   async function execute({ id, kind, text }) {
     const controller = new AbortController()
-    const job = current = { id, kind, calls: 0, receipts: evidence(), stop(reason) {
-      if (job.stopped) return
-      job.stopped = true
-      job.reason = reason
-      job.ask?.resolve(false)
-      controller.abort()
-      job.agent?.cancel({ kind: 'hook', reason: 'Client task stopped' })
-    } }
+    const started = performance.now()
+    const job = current = { id, kind, calls: 0, receipts: evidence(),
+      timing: {}, elapsed: () => Math.round(performance.now() - started),
+      stop(reason) {
+        if (job.stopped) return
+        job.stopped = true
+        job.reason = reason
+        job.ask?.resolve(false)
+        controller.abort()
+        job.agent?.cancel({ kind: 'hook', reason: 'Client task stopped' })
+      },
+    }
     let owner
     const timer = setTimeout(() => job.stop('deadline'), 85000)
     try {
@@ -134,10 +150,11 @@ export function apply(ctx) {
         value = { summary: job.receipts.summary, answer: job.answer }
       }
       signal.throwIfAborted()
+      if (value?.summary) value.timing = { ...job.timing, totalMs: job.elapsed() }
       return value
     } catch (error) {
       if (kind === 'task' && job.reason) {
-        return { summary: { ...job.receipts.summary, stopped: job.reason } }
+        return { summary: { ...job.receipts.summary, stopped: job.reason }, timing: { ...job.timing, totalMs: job.elapsed() } }
       }
       throw error
     } finally {
