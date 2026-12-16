@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
+import { randomInt } from 'node:crypto'
 import { readFileSync, mkdirSync, mkdtempSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +14,14 @@ import { createDesktop } from '../../src/client/controller.js'
 
 const lab = fileURLToPath(new URL('../../.local/seed-realtime-lab/', import.meta.url))
 function scenario(name, i) {
+  if (name === 'sight') {
+    const numbers = [randomInt(1000, 5000), randomInt(5000, 10000)]
+    const original = ['ALPHA ' + numbers[0]]
+    return { task: name, numbers,
+      source: { task: 'writer', documentName: 'Report', original },
+      destination: { task: 'bookmarks', bookmarks: [{ name: 'BETA ' + numbers[1], url: 'https://example.invalid/test' }] },
+      voice: '请只看屏幕，不要操作。左边文档和右边书签上各有一个四位数。按从左到右的顺序，只回答两组阿拉伯数字。' }
+  }
   if (name === 'audit' || name === 'rollout') {
     const spec = officeCase(name, i)
     const wave = i % 2 ? 'Green' : 'Blue'
@@ -54,9 +63,12 @@ async function trial(name, i) {
     const targets = Object.values(apps).map(a => a.selector)
     const frames = join(root, 'frames')
     mkdirSync(frames)
-    // Share only the Writer task sheet. The browser is reached through DSH.
+    // Only bound test windows can contribute pixels. No user desktop.
     const sheet = spec.destination.task === 'writer' ? 'destination' : 'source'
-    proc = spawn(join(lab, 'office-window'), [apps[sheet].selector, spec[sheet].documentName, frames],
+    const paired = !!apps.source && (name === 'sight' || process.env.FLOW_SCENE !== 'sheet')
+    const windows = (paired ? ['source', 'destination'] : [sheet])
+      .flatMap(part => [apps[part].selector, spec[part].documentName ?? 'bookmarks'])
+    proc = spawn(join(lab, paired ? 'pair-scene' : 'office-window'), [...windows, frames],
       { stdio: ['pipe', 'ignore', 'pipe'] })
     let captureError = ''
     proc.stderr.on('data', b => { captureError += b.toString().slice(0, 130) })
@@ -80,7 +92,7 @@ async function trial(name, i) {
         return worker.run(kind, input, ...rest)
       } }
     }
-    desk = createDesktop(e => {
+    if (name !== 'sight') desk = createDesktop(e => {
       if (e.approval && e.choices) {
         const windows = JSON.parse(e.choices)
         const matches = windows.filter(w => w.startsWith(spec.destination.documentName + '.odt  ·'))
@@ -96,7 +108,7 @@ async function trial(name, i) {
       if (e.result) mark('panel', { message: e.result.slice(0, 160) })
       if (e.running === 'no') done = Date.now()
     }, ctl.signal, { start: startWorker, open: async () => { throw new Error('No app launch allowed') } })
-    const screen = { enabled: true, earlyOpen: true, task: desk.run, follow: desk.follow,
+    const screen = { enabled: !!desk, earlyOpen: !!desk, task: desk?.run, follow: desk?.follow,
       click: async () => ({ status: 'blocked' }) }
     live = conversation({ screen, signal: ctl.signal, stats: metrics(), fail, notify(e) { if (e.answer) latestAnswer = e.answer },
       send: event => {
@@ -114,20 +126,22 @@ async function trial(name, i) {
     } })
     while (!ready && !ctl.signal.aborted) await delay(20)
     start = Date.now() + 600
-    let index = -1
+    let index = -1, sent = 0, dropped = 0
     for (let n = -30; n < 6800; n++) {
       if (done && Date.now() - done > 1800) break
       if (Date.now() > start + audio.length / 32 + 10000 && !events.some(e => e.event === 'worker')) break
       const remain = start + n * 20 - Date.now()
       if (remain > 0) await delay(remain)
       if (ctl.signal.aborted) break
+      if (proc.exitCode != null || proc.signalCode) throw new Error('Lost isolated capture')
       const chunk = Buffer.alloc(640)
       if (n >= 0 && n * 640 < audio.length) audio.copy(chunk, 0, n * 640, n * 640 + 640)
       sock.audio(chunk.toString('base64'))
       if (n % 28 === 0) {
         while (existsSync(join(frames, (index + 1) + '.jpg'))) index++
         const latest = readFileSync(join(frames, index + '.jpg')).toString('base64')
-        sock.image(latest)
+        if (sock.image(latest)) sent++
+        else dropped++
       }
     }
     // Chrome batches writes to its profile. Read persisted state after a flush.
@@ -140,9 +154,13 @@ async function trial(name, i) {
     if (existsSync(workerLog)) events.push(...readFileSync(workerLog, 'utf8').trim().split('\n').map(JSON.parse))
     events.sort((a,b) => a.time - b.time)
     for (const event of events) event.time -= start
-    console.log(JSON.stringify({ name, i, speech: Math.round(audio.length / 32), events, frames: index + 1,
+    const score = name === 'sight' ? {
+      numbers: spec.numbers,
+      correct: sent > 0 && latestAnswer?.match(/\d+/g)?.join(' ') === spec.numbers.join(' ') && !live.turns.length,
+    } : grade(spec, before, final)
+    console.log(JSON.stringify({ name, i, speech: Math.round(audio.length / 32), events, frames: index + 1, paired, sent, dropped,
       latestAnswer, turns: live.turns.map(t => [t.source, t.name, t.status]), error: error?.message, final: final.destination,
-      ...grade(spec, before, final) }))
+      ...score }))
   } finally {
     ctl.abort()
     sock?.close()
@@ -152,10 +170,14 @@ async function trial(name, i) {
   }
 }
 const names = process.argv.slice(2)
-if (!names.length || !names.every(name => ['report', 'ledger', 'audit', 'rollout'].includes(name))) throw new Error('Expected report, ledger, audit or rollout')
+if (!names.length || !names.every(name => ['sight', 'report', 'ledger', 'audit', 'rollout'].includes(name))) throw new Error('Expected sight, report, ledger, audit or rollout')
 mkdirSync(lab, { recursive: true })
 execFileSync('/usr/bin/swiftc', ['-parse-as-library', fileURLToPath(new URL('../office/capture.swift', import.meta.url)),
   '-o', join(lab, 'office-window')])
+if (process.env.FLOW_SCENE !== 'sheet' || names.includes('sight')) {
+  execFileSync('/usr/bin/swiftc', ['-parse-as-library', fileURLToPath(new URL('./scene.swift', import.meta.url)),
+    '-o', join(lab, 'pair-scene')])
+}
 const pair = Number(process.env.FLOW_PAIR ?? 0)
 if (!Number.isInteger(pair) || pair < 0 || pair > 3) throw new Error('Expected FLOW_PAIR from 0 to 3')
 for (const name of names) {
