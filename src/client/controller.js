@@ -154,6 +154,7 @@ export function createDesktop(notify, lifetime, { start = startBackend, open = l
         const count = summary?.inputs ?? 0
         stats.dispatched = (stats.dispatched ?? 0) + count
         feedback = 'DSH 窗口回执 ' + (summary?.calls ?? 0) + ' 次，输入 ' + count + ' 次'
+        if (summary?.stopped) feedback += summary.stopped === 'budget' ? '，已到调用上限，核对后再继续' : '，任务超时，请核对已执行的操作'
         result = [feedback, answer && 'DSH 回复\n' + answer].filter(Boolean).join('\n')
       }
       signal.throwIfAborted()

@@ -16,11 +16,18 @@ export function evidence() {
 }
 
 export function outcome(summary) {
+  if (summary.stopped) return 'unverified'
   if (!summary.calls) return 'no-call'
   if (summary.status === 'select-window') return 'select-window'
   if (summary.failures || !['matched', 'observed', 'dispatched', 'listed'].includes(summary.status)) return 'unverified'
   if (!summary.inputs) return summary.reads ? 'observed' : 'no-input'
   return summary.status === 'matched' && summary.calls === 1 ? 'matched' : 'dispatched'
+}
+
+// Allow longer runs after real progress. Repeated observations alone never
+// extend the budget. A limit or deadline must preserve earlier receipts.
+export function withinBudget(calls, summary) {
+  return calls <= (summary.inputs > 0 ? 24 : 12)
 }
 
 // The native chooser accepts only an index into our current candidate list.

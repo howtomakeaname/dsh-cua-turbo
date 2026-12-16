@@ -1,10 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { evidence, outcome, windowTask } from '../src/client/receipt.js'
+import { evidence, outcome, windowTask, withinBudget } from '../src/client/receipt.js'
 import { createDesktop } from '../src/client/controller.js'
 import { metrics } from '../src/run.js'
 
 const request = { app: 'Writer', goal: 'Edit the report and verify it' }
+test('bounded extra calls require input and a partial run is never matched', () => {
+  const receipt = evidence()
+  receipt.add({ status: 'observed', metrics: { reads: 30 } })
+  assert.equal(withinBudget(12, receipt.summary), true)
+  assert.equal(withinBudget(13, receipt.summary), false)
+  receipt.add({ status: 'matched', metrics: { dispatched: 3 } })
+  assert.equal(withinBudget(24, receipt.summary), true)
+  assert.equal(withinBudget(25, receipt.summary), false)
+  for (const stopped of ['deadline', 'budget']) {
+    assert.equal(outcome({ ...receipt.summary, stopped }), 'unverified')
+  }
+})
 const window = { title: 'Report.odt', windowId: 'w2', isOnScreen: true }
 const first = {
   status: 'select-window', metrics: { dispatched: 0 },
