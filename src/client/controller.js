@@ -194,7 +194,7 @@ export function createDesktop(notify, lifetime, {
         dispatched: '已派发 · 请核对结果', matched: '已匹配窗口回执', unverified: '操作结果未确认' }
       const task = titles[status] ?? '未完成'
       update({ result, task, activity: activity ?? (kind === 'open' ? result : task) })
-      // Do not forward the desktop transcript, links or tool output to Seed.
+      // Do not forward the desktop transcript, links or tool output to the voice provider.
       return { status, tree: status === 'prepared' ? '草稿已显示，未发送' : feedback }
     } catch {
       update({ task: signal.aborted ? '已停止' : '未完成', activity: '未收到最终回执 · 请核对界面', result: signal.aborted ? '' :

@@ -7,5 +7,5 @@
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSUIElement</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>开始实时协作后，麦克风音频和所选窗口或整屏画面将发送给豆包 SeedRealtime。关闭面板即可停止。</string>
+  <key>NSMicrophoneUsageDescription</key><string>开始实时协作后，麦克风音频和所选窗口或整屏画面将发送给面板中显示的语音服务。关闭面板即可停止。</string>
 </dict></plist>

@@ -34,17 +34,17 @@ export async function replay(cua) {
   const loop = conversation({ driver, target, signal, stats, notify() {}, fail(e) { failure = e },
     send(e) {
       if (e.type === 'session.update') revision = e.session.tools[0].name.split('_').at(-1)
-      if (e.items) record(e.items.map(i => JSON.parse(i.content[0].text).status).join(','))
+      if (e.items) record(e.items.map(i => i.result.status).join(','))
     },
   })
   const event = (type, extra) => loop.receive({ type, ...extra })
   const speech = (commit = true) => {
-    event('conversation.item.input_audio_transcription.started')
-    if (commit) event('input_audio_buffer.committed')
+    event('speech.started')
+    if (commit) event('speech.committed')
   }
   let id = 0
   function call(...items) {
-    event('response.function_call_arguments.done', { items: items.map(([name, args]) =>
+    event('tools.call', { items: items.map(([name, args]) =>
       ({ name, call_id: 'replay-' + ++id, arguments: JSON.stringify(args) })) })
     return loop.settle()
   }
@@ -61,7 +61,7 @@ export async function replay(cua) {
   await call(button('打开目录'))
   const early = await matches('目录已打开')
   record('simulated-audio-end')
-  event('input_audio_buffer.committed')
+  event('speech.committed')
   speech()
   await call(button('查询'), wait('数据已就绪'), button('下一步'))
   const silent = await matches('核对完成')

@@ -120,15 +120,15 @@ async function trial(name, i) {
     live = conversation({ screen, signal: ctl.signal, stats: metrics(), fail, notify(e) { if (e.answer) latestAnswer = e.answer },
       send: event => {
         if (event.type === 'session.update') mark('revoke')
-        if (event.items) mark('ack', { statuses: event.items.map(item => JSON.parse(item.content[0].text).status) })
+        if (event.items) mark('ack', { statuses: event.items.map(item => item.result.status) })
         sock.send(event)
       } })
     sock = connectSeed({ key, signal: ctl.signal, initial: live.initial, onFailure: fail, onEvent(e) {
       if (e.type === 'session.created') ready = true
       if (e.type === 'response.done' || e.type === 'response.canceled') mark(e.type)
-      if (e.type.endsWith('transcription.completed')) mark('asr', { text: e.transcript ?? e.text })
-      if (e.type.endsWith('arguments.done')) mark('seed', { tools: [e.items].flat().map(item => ({
-        name: item.function?.name ?? item.name, args: item.function?.arguments ?? item.arguments })) })
+      if (e.type === 'speech.completed') mark('asr', { text: e.transcript ?? e.text })
+      if (e.type === 'tools.call') mark('seed', { tools: [e.items].flat().map(item => ({
+        name: item.name, args: item.arguments })) })
       live.receive(e)
     } })
     while (!ready && !ctl.signal.aborted) await delay(20)

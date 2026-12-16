@@ -68,7 +68,7 @@ export function windowDriver(base, readAttachment) {
         typeof hit[k] === 'string' && hit[k].trim() ? Number(hit[k]) : NaN)
       if (!/^[1-9]\d{0,9}$/.test(pid) || ![x, y, width, height, px, py].every(Number.isFinite) ||
           !(px >= x && py >= y && px < x + width && py < y + height)) throw new Error('Invalid hit geometry')
-      // PID and bounds are supplied by the local AX hit test, never by Seed.
+      // PID and bounds are supplied by the local AX hit test, never by the model.
       // Retain DSH's application approval and the normal point-click review.
       const target = await serial(() => base.connect({ op: 'windows', app: pid }, signal, stats), signal)
       const matches = w => w.isOnScreen && w.onCurrentSpace !== false && w.bounds &&

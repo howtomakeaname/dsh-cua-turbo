@@ -128,7 +128,7 @@ test('a stable explicit opening clause can launch while the rest of a direct tas
   assert.equal(calls[1].transcript, goal)
 })
 
-test('direct mode dispatches once on final ASR without a Seed call, never after takeover', async () => {
+test('direct mode dispatches once on final ASR without a model call, never after takeover', async () => {
   for (const paused of [true, false]) {
     const { actions, calls, pending } = liveDesktop()
     actions.hypothesis('查一下飞书')
@@ -223,7 +223,7 @@ test('follow-up classifier cannot supply new search data or executable parameter
   for (const input of ['SEARCH 不存在', 'TASK\nopen bad', 'NONE', 'CLICK 1 2']) assert.equal(await decide(input), null)
 })
 
-test('an explicit task missed by Seed can only recover using the original final transcript', async () => {
+test('an explicit task missed by the model can only recover using the original final transcript', async () => {
   const text = '麻烦把浏览器里的标题填入飞书全局搜索框'
   const { actions, calls, pending } = liveDesktop({ direct: false, recover: async request => {
     assert.deepEqual(request, { transcript: text })
@@ -251,7 +251,7 @@ test('a real call, interruption or new utterance wins a race against intent clas
     next.resolve(winner === 'none' ? null : { name: 'computer_use', args: {} })
     await Promise.all(pending)
     assert.equal(calls.length, winner === 'call' ? 1 : 0)
-    assert.deepEqual(actions.turns.map(t => t.source), winner === 'call' ? ['seed'] : [])
+    assert.deepEqual(actions.turns.map(t => t.source), winner === 'call' ? ['model'] : [])
   }
 })
 

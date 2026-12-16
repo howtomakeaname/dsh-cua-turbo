@@ -9,6 +9,7 @@ import { realtimeSession, validateRealtime } from '../src/realtime/session.js'
 import { fixture } from './fixture.js'
 
 const target = { op: 'realtime', app: 'Fixture', windowId: 'main', mode: 'background' }
+const mock = { id: 'mock', label: '测试服务', voices: [{ id: 'soft', label: '轻柔' }, { id: 'clear', label: '清晰' }] }
 const packet = (child, event, data) => child.stdout.write(JSON.stringify({ event, data }) + '\n')
 async function panel(args = target) {
   const controller = new AbortController()
@@ -21,12 +22,15 @@ async function panel(args = target) {
   let rx, fail, keys = 0, closed = false
   child.stdin.on('data', chunk => ui.push(JSON.parse(chunk)))
   const result = realtimeSession(args, driver, controller.signal, metrics(), {
-    open: async () => child, lookup: async () => { keys++; return 'private' },
-    connect({ onEvent, onFailure }) {
-      rx = onEvent
-      fail = onFailure
-      queueMicrotask(() => rx({ type: 'session.created' }))
-      return { close() { closed = true }, send: msg => wire.push(msg), image: () => true, audio() {} }
+    open: async () => child,
+    provider: {
+      ...mock, lookup: async () => { keys++; return 'private' },
+      connect({ onEvent, onFailure }) {
+        rx = onEvent
+        fail = onFailure
+        queueMicrotask(() => rx({ type: 'session.created' }))
+        return { close() { closed = true }, send: msg => wire.push(msg), image: () => true, audio() {} }
+      },
     },
   })
   await once(child.stdin, 'data')
@@ -34,16 +38,16 @@ async function panel(args = target) {
   assert.equal(keys, 0)
   const receive = (type, args = {}) => rx({ type, ...args })
   async function begin() { packet(child, 'start'); await once(child.stdin, 'data') }
-  const click = (id, rev = 1) => receive('response.function_call_arguments.done',
+  const click = (id, rev = 1) => receive('tools.call',
     { items: [{ name: 'apply_' + rev, call_id: id, arguments: '{"button":"Increment"}' }] })
   return { d, child, ui, reads, wire, result, controller, receive, begin, click,
     fail: () => fail(new Error('connection lost')), get closed() { return closed } }
 }
-const heard = 'conversation.item.input_audio_transcription.started'
+const heard = 'speech.started'
 
 test('only a selected window, no prefill, credentials, remote URL or drive from tool input', () => {
   validateRealtime(target)
-  for (const patch of [{ windowId: '' }, { earlyButton: '打开设置' }, { apiKey: 'x' }, { url: 'https://example.com' }, { mode: 'drive' }, { goal: 'go' }]) {
+  for (const patch of [{ windowId: '' }, { earlyButton: '打开设置' }, { apiKey: 'x' }, { url: 'https://example.com' }, { mode: 'drive' }, { goal: 'go' }, { provider: 'custom' }, { endpoint: 'ws://127.0.0.1:8080' }]) {
     assert.throws(() => validateRealtime({ ...target, ...patch }))
   }
 })
@@ -56,9 +60,9 @@ test('consent precedes connection, capture is window-bound, no raw audio or tran
   packet(p.child, 'jpeg', '/9j/')
   packet(p.child, 'pcm', Buffer.alloc(640).toString('base64'))
   p.receive(heard)
-  p.receive('input_audio_buffer.committed')
-  p.receive('conversation.item.input_audio_transcription.delta', { delta: 'private' })
-  p.receive('response.output_text.delta', { delta: 'find Increment\n' })
+  p.receive('speech.committed')
+  p.receive('speech.delta', { delta: 'private' })
+  p.receive('response.text.delta', { delta: 'find Increment\n' })
   assert.equal(p.d.calls.some(c => c.method === 'invoke'), false)
   p.click('one')
   await delay(15)
@@ -76,17 +80,17 @@ test('barge-in clears playback, stop latches; a late call cannot act after resum
   const p = await panel()
   await p.begin()
   p.receive(heard)
-  p.receive('input_audio_buffer.committed')
+  p.receive('speech.committed')
   p.receive('response.created')
-  p.receive('response.output_audio.delta', { audio: 'first' })
+  p.receive('response.audio.delta', { audio: 'first' })
   p.receive('response.canceled')
-  p.receive('response.output_audio.delta', { audio: 'late' })
-  p.receive('conversation.item.input_audio_transcription.completed', { transcript: '停止。' })
+  p.receive('response.audio.delta', { audio: 'late' })
+  p.receive('speech.completed', { transcript: '停止。' })
   p.click('x', 3)
   packet(p.child, 'resume')
   await delay(10)
   p.receive(heard)
-  p.receive('input_audio_buffer.committed')
+  p.receive('speech.committed')
   p.click('y', 1)
   await delay(5)
   p.click('z', 4)
@@ -121,7 +125,7 @@ test('preview never sends input; denied/hidden windows never produce frames', as
   const p = await panel({ ...target, mode: 'preview' })
   await p.begin()
   p.receive(heard)
-  p.receive('input_audio_buffer.committed')
+  p.receive('speech.committed')
   p.click('one')
   await delay(5)
   packet(p.child, 'finish')
@@ -158,7 +162,7 @@ test('only the panel can arm a local shortcut, and only in background mode', asy
   start(p)
   await once(p.child.stdin, 'data')
   p.receive(heard)
-  const asr = 'conversation.item.input_audio_transcription.'
+  const asr = 'speech.'
   p.receive(asr + 'delta', { delta: '现在点击打开详情，然后' })
   p.receive(asr + 'delta', { delta: '现在点击打开详情，然后告诉我' })
   await delay(10)
@@ -195,16 +199,19 @@ test('standalone scope changes revoke old sessions and pending work, keeping the
   const connections = [], jobs = [], ui = []
   child.stdin.on('data', chunk => ui.push(JSON.parse(chunk)))
   const result = realtimeSession({ ...target, mode: 'preview' }, null, AbortSignal.timeout(4000), metrics(), {
-    standalone: true, open: async () => child, lookup: async () => 'private',
+    standalone: true, open: async () => child,
     createClient: () => ({ handle() { return false }, async run(args, signal) {
       jobs.push({ args, signal })
       await once(signal, 'abort')
       return { status: 'interrupted' }
     } }),
-    connect(options) {
-      connections.push(options)
-      queueMicrotask(() => options.onEvent({ type: 'session.created' }))
-      return { close() {}, send() {} }
+    provider: {
+      ...mock,
+      connect(options) {
+        connections.push(options)
+        queueMicrotask(() => options.onEvent({ type: 'session.created' }))
+        return { close() {}, send() {} }
+      },
     },
   })
   await once(child.stdin, 'data')
@@ -215,8 +222,8 @@ test('standalone scope changes revoke old sessions and pending work, keeping the
   await delay(5)
   const request = ({ onEvent }) => {
     onEvent({ type: heard })
-    onEvent({ type: 'conversation.item.input_audio_transcription.completed', transcript: '跨应用任务' })
-    onEvent({ type: 'response.function_call_arguments.done',
+    onEvent({ type: 'speech.completed', transcript: '跨应用任务' })
+    onEvent({ type: 'tools.call',
       items: [{ name: 'computer_use_1', call_id: 'job', arguments: '{"app":"Safari"}' }] })
   }
   request(connections[1])
@@ -246,29 +253,33 @@ test('standalone visual clicks require consent, a current frame and a model call
     let rx, tools, speaker
     child.stdin.on('data', chunk => ui.push(JSON.parse(chunk)))
     const result = realtimeSession({ ...target, mode: 'preview' }, null, AbortSignal.timeout(4000), metrics(), {
-      standalone: true, open: async () => child, lookup: async () => 'private',
-      connect({ onEvent, initial }) {
-        rx = onEvent
-        tools = initial.session.tools
-        speaker = initial.session.audio.output.voice
-        queueMicrotask(() => rx({ type: 'session.created' }))
-        return { close() {}, send() {}, image: () => true }
+      standalone: true, open: async () => child,
+      provider: {
+        ...mock,
+        connect({ onEvent, initial }) {
+          rx = onEvent
+          tools = initial.session.tools
+          speaker = initial.session.voice
+          queueMicrotask(() => rx({ type: 'session.created' }))
+          return { close() {}, send() {}, image: () => true }
+        },
       },
     })
     await once(child.stdin, 'data')
     const emit = e => child.stdout.write(JSON.stringify(e) + '\n')
     const options = JSON.parse(ui[0].voices)
-    assert.equal(options[0].label, '温柔小雅')
-    const voice = options.find(option => option.label.includes('云舟')).id
+    assert.equal(ui[0].provider, mock.label)
+    assert.deepEqual(options, mock.voices)
+    const voice = options.find(option => option.label === '清晰').id
     emit({ event: 'start', video: 'display', clicks, voice })
     await once(child.stdin, 'data')
     await once(child.stdin, 'data')
     assert.deepEqual(tools.map(t => t.name), clicks === 'yes' ? ['click_1'] : [])
-    assert.equal(speaker, 'multi_male_m191_v3_uranus_bigtts')
-    const click = (call_id, turn, x = 50) => rx({ type: 'response.function_call_arguments.done',
+    assert.equal(speaker, 'clear')
+    const click = (call_id, turn, x = 50) => rx({ type: 'tools.call',
       items: [{ call_id, name: 'click_' + turn, arguments: JSON.stringify({ label: '目录', x, y: 330 }) }] })
     const speech = () => rx({ type: heard })
-    const final = transcript => rx({ type: 'conversation.item.input_audio_transcription.completed', transcript })
+    const final = transcript => rx({ type: 'speech.completed', transcript })
     const points = () => ui.filter(row => row.point)
     speech()
     final('点击目录')
@@ -285,7 +296,7 @@ test('standalone visual clicks require consent, a current frame and a model call
     speech()
     click('invalid', 3, -2)
     assert.deepEqual(points(), [])
-    rx({ type: 'response.function_call_arguments.done',
+    rx({ type: 'tools.call',
       items: [{ name: 'click_3', call_id: 'pair', arguments: JSON.stringify({ label: '目录', x: '50 330' }) }] })
     await delay(5)
     if (clicks === 'yes') {

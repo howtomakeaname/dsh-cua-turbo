@@ -3,7 +3,9 @@ import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { connectSocket } from './socket.js'
 
+const defaultModel = '1.3.0.0'
 const endpoint = 'wss://openspeech.bytedance.com/api/v3/realtime'
 
 export async function apiKey(env = process.env, home = homedir()) {
@@ -33,13 +35,13 @@ const speakers = new Map([
 ])
 export const voiceOptions = Array.from(speakers, ([id, [label]]) => ({ id, label }))
 
-export function createSession(instructions, tools, voice = voiceOptions[0].id) {
+export function createSession(instructions, tools, voice = voiceOptions[0].id, model = defaultModel) {
   const speaker = speakers.get(voice)
   if (!speaker) throw new Error('Unknown realtime voice')
   return {
     type: 'session.create',
     session: {
-      model: '1.3.0.0', instructions, tools,
+      model, instructions, tools,
       audio: {
         input: { format: { type: 'pcm', rate: 16000 } },
         output: { format: { type: 'pcm_s16le', rate: 24000 }, voice: speaker[1] },
@@ -55,76 +57,56 @@ export function toolResults(items) {
   })) }
 }
 
-// A socket belongs to a single consented session. Never reconnect or retry a
-// tool after a disconnect: the desktop may already have accepted the action.
-export function connectSeed({ key, initial, signal, onEvent, onFailure }, Socket = WebSocket) {
-  signal.throwIfAborted()
-  const socket = new Socket(endpoint, { headers: { 'X-Api-Key': key, 'X-Api-Connect-Id': randomUUID() } })
-  let ready = false, closing = false, frame = 0, lastImage = -Infinity
-  const timer = setTimeout(() => fail('Seed handshake timed out'), 15000)
-  function close() {
-    if (closing) return
-    closing = true
-    clearTimeout(timer)
-    signal.removeEventListener('abort', close)
-    if (ready && socket.readyState === 1) {
-      try { socket.send(JSON.stringify({ type: 'session.close' })) } catch {}
-      const timeout = setTimeout(() => socket.close(), 800)
-      timeout.unref()
-    } else socket.close()
+// This adapter alone knows the wire dialect, speaker IDs and model revision.
+const events = new Map([
+  ['conversation.item.input_audio_transcription.started', 'speech.started'],
+  ['conversation.item.input_audio_transcription.delta', 'speech.delta'],
+  ['conversation.item.input_audio_transcription.completed', 'speech.completed'],
+  ['conversation.item.input_audio_transcription.failed', 'speech.failed'],
+  ['input_audio_buffer.committed', 'speech.committed'],
+  ['response.output_text.delta', 'response.text.delta'],
+  ['response.output_text.done', 'response.text.done'],
+  ['response.output_audio.delta', 'response.audio.delta'],
+  ['response.function_call_arguments.done', 'tools.call'],
+])
+function decode(event) {
+  const type = events.get(event.type)
+  if (!type) {
+    if (['session.created', 'session.updated', 'session.closed', 'error',
+      'response.created', 'response.canceled', 'response.done'].includes(event.type)) return event
+    return
   }
-  function fail(reason) {
-    if (closing) return
-    close()
-    onFailure(new Error(reason))
+  if (type === 'tools.call') {
+    const items = Array.isArray(event.items) ? event.items : [event.items]
+    return { type, items: items.map(item => {
+      const { name, arguments: args } = item.function ?? item
+      return { call_id: item.call_id, name, arguments: args }
+    }) }
   }
-  function write(event) {
-    if (closing || signal.aborted) return
-    if (socket.readyState !== 1 || socket.bufferedAmount > 1024 * 1024) return fail('Seed connection stalled')
-    try { socket.send(JSON.stringify(event)) } catch { fail('Seed send failed') }
-  }
-  signal.addEventListener('abort', close, { once: true })
-  socket.addEventListener('open', () => write(initial))
-  socket.addEventListener('close', () => fail('Seed disconnected'))
-  socket.addEventListener('error', () => fail('Seed connection failed. Check speech service, API key and network.'))
-  socket.addEventListener('message', ({ data }) => {
-    try {
-      if (typeof data !== 'string' || data.length > 2000000) throw new Error()
-      const event = JSON.parse(data)
-      if (closing) {
-        if (event.type === 'session.closed') socket.close()
-        return
+  return { ...event, type }
+}
+
+export function connectSeed({ key, model = defaultModel, ...session }, Socket) {
+  const { instructions, tools, voice } = session.initial.session
+  const initial = createSession(instructions, tools, voice, model)
+  return connectSocket({ ...session, initial }, {
+    label: 'Seed', endpoint, headers: { 'X-Api-Key': key, 'X-Api-Connect-Id': randomUUID() },
+    decode,
+    encode(event) {
+      switch (event.type) {
+        case 'input.audio': return { type: 'input_audio_buffer.append', audio: event.audio }
+        case 'input.image': return { type: 'input_image_buffer.append', image: event.image, frame_id: 'screen_' + event.frame }
+        case 'session.update': return { ...event, session: { ...event.session, model } }
+        case 'tools.result': return toolResults(event.items)
+        default: return event
       }
-      if (event.type === 'error') {
-        const code = String(event.error?.code ?? event.code ?? '')
-        return fail('Seed service error' + (/^\d{1,10}$/.test(code) ? ' ' + code : ''))
-      }
-      if (event.type === 'session.closed') return fail('Seed session ended')
-      if (event.type === 'session.created') {
-        if (ready) throw new Error()
-        ready = true
-        clearTimeout(timer)
-      }
-      if (ready) onEvent(event)
-    } catch { fail('Invalid Seed response') }
-  })
+    },
+  }, Socket)
+}
+
+export function seedProvider({ model } = {}) {
   return {
-    close,
-    send(event) { if (ready) write(event) },
-    audio(audio) {
-      if (!ready || closing) return
-      if (typeof audio !== 'string' || audio.length !== 856 || Buffer.from(audio, 'base64').length !== 640) {
-        return fail('Invalid microphone packet')
-      }
-      write({ type: 'input_audio_buffer.append', audio })
-    },
-    image(image) {
-      const now = performance.now()
-      if (!ready || closing || socket.bufferedAmount > 65536 || now - lastImage < 500) return false
-      if (typeof image !== 'string' || !image.startsWith('/9j/') || image.length > 900000) return false
-      lastImage = now
-      write({ type: 'input_image_buffer.append', image, frame_id: 'screen_' + ++frame })
-      return true
-    },
+    id: 'seed', label: 'SeedRealtime', voices: voiceOptions, lookup: apiKey,
+    connect: (options, Socket) => connectSeed({ ...options, model }, Socket),
   }
 }

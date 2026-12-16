@@ -53,16 +53,16 @@ export async function online(cua, trial, fixture = prepare) {
   const live = conversation({ target, driver, signal, stats,
     earlyButton: shortcut ? '打开目录' : undefined, notify() {},
     send(e) {
-      if (e.items) mark(e.items.map(i => JSON.parse(i.content[0].text).status).join(','))
+      if (e.items) mark(e.items.map(i => i.result.status).join(','))
       socket.send(e)
     }, fail: error => local.abort(error) })
   try {
     socket = connectSeed({ key, signal, initial: live.initial, onFailure: error => local.abort(error),
       onEvent(e) {
         if (e.type === 'session.created') ready = true
-        if (['session.created', 'session.updated', 'response.created', 'response.done', 'response.canceled', 'response.function_call_arguments.done',
-          'input_audio_buffer.committed', 'conversation.item.input_audio_transcription.started',
-          'conversation.item.input_audio_transcription.completed'].includes(e.type)) mark(e.type)
+        if (['session.created', 'session.updated', 'response.created', 'response.done', 'response.canceled', 'tools.call',
+          'speech.committed', 'speech.started',
+          'speech.completed'].includes(e.type)) mark(e.type === 'tools.call' ? 'response.function_call_arguments.done' : e.type)
         live.receive(e)
       },
     })

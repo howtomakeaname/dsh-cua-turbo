@@ -103,8 +103,8 @@ async function trial({ hold, signal, bounds, driver, key, pid, image, audio, log
     notify() {}, fail: e => local.abort(e) })
   client = connectSeed({ key, signal: trial, initial: speech.initial, onFailure: e => local.abort(e), onEvent(e) {
     if (e.type === 'session.created') ready = true
-    if (e.type.endsWith('arguments.done')) data.tool ??= now()
-    if (e.type.endsWith('transcription.completed')) data.final = now()
+    if (e.type === 'tools.call') data.tool ??= now()
+    if (e.type === 'speech.completed') data.final = now()
     speech.receive(e)
   } })
   try {

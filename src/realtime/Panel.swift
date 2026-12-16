@@ -45,7 +45,8 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     let status = NSTextField(labelWithString: "")
     let sentFrames = NSTextField(labelWithString: "")
     let voice = NSPopUpButton(frame: .zero, pullsDown: false)
-    let voiceKey = "SkyDive.realtimeVoice"
+    var provider = ""
+    var voiceKey = ""
     let detail = NSTextField(wrappingLabelWithString: "")
     let user = NSTextField(labelWithString: "")
     let answer = NSTextField(labelWithString: "")
@@ -149,9 +150,11 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     }
 
     func show(_ info: [String: String]) {
+        provider = info["provider"] ?? "实时语音服务"
+        voiceKey = "SkyDive.realtimeVoice." + (info["providerID"] ?? "default")
         let live = info["mode"] == "background"
         window.setContentSize(NSSize(width: 450, height: standalone ? 530 : live ? 386 : 318))
-        window.title = "DSH-SkyDive   ·   SeedRealtime   ·   " + (live ? "后台操作" : "仅预览")
+        window.title = "DSH-SkyDive   ·   \(provider)   ·   " + (live ? "后台操作" : "仅预览")
         window.delegate = self
         window.level = .floating
         window.hidesOnDeactivate = false
@@ -159,7 +162,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         let title = NSTextField(labelWithString: (info["app"] ?? "") + "    /    窗口 " + (info["windowId"] ?? ""))
         title.font = .boldSystemFont(ofSize: 15)
         title.lineBreakMode = .byTruncatingMiddle
-        detail.stringValue = "麦克风、窗口图像和控件文字将发至豆包，按时长计费。\n" +
+        detail.stringValue = "麦克风、画面和控件文字将发给 \(provider)，可能计费。\n" +
           (live ? "允许语音操作及本地改口切换按钮。操作无法自动撤销。" : "仅预览，不执行操作。") +
           "\n接管会暂停操作，仍在共享。结束会话可停止共享。"
         detail.textColor = .secondaryLabelColor
@@ -198,7 +201,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             hosted = info["hosted"] == "yes"
             window.title = "SkyDive"
             title.stringValue = "实时语音"
-            detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n允许操作后可提前打开应用、搜索、点击或交给 DSH。\n接管时仍在共享，点「结束」停止共享。"
+            detail.stringValue = "麦克风和整屏（含通知）将发给 \(provider)，可能计费。\n允许操作后可提前打开应用、搜索、点击或交给 DSH。\n接管时仍在共享，点「结束」停止共享。"
             share.state = .on
             share.isEnabled = false
             share.title = "整屏共享（含通知）"
@@ -215,7 +218,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             scope.toolTip = "全局任务可操作多个应用。单窗优先让已知应用直接执行。"
             if !hosted {
                 scope.addItem(withTitle: "语音直达 · 每句执行")
-                detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n默认允许操作所有应用，说完前可先打开应用。\n取消勾选可仅看屏。点「结束」停止共享。"
+                detail.stringValue = "麦克风和整屏（含通知）将发给 \(provider)，可能计费。\n默认允许操作所有应用，说完前可先打开应用。\n取消勾选可仅看屏。点「结束」停止共享。"
             }
             put(scope, 242, 179, 192, 32)
             activity.font = .systemFont(ofSize: 12, weight: .medium)
@@ -277,7 +280,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         put(divider, 20, 146, 410, 1)
         user.stringValue = "开始后可以随时说话或打断"
         user.textColor = .secondaryLabelColor
-        answer.stringValue = "语音和字幕由 SeedRealtime 提供"
+        answer.stringValue = "语音和字幕由 \(provider) 提供"
         answer.textColor = .secondaryLabelColor
         put(user, 20, 119, 410, 22)
         put(answer, 20, 93, 410, 22)
@@ -290,7 +293,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             put(sentFrames, 300, 62, 130, 22)
         }
         if let json = info["voices"],
-           let presets = try? JSONDecoder().decode([[String: String]].self, from: Data(json.utf8)) {
+           let presets = try? JSONDecoder().decode([[String: String]].self, from: Data(json.utf8)), !presets.isEmpty {
             let saved = UserDefaults.standard.string(forKey: voiceKey)
             for preset in presets {
                 guard let id = preset["id"], let label = preset["label"] else { continue }
@@ -459,7 +462,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                 guard granted else { self.screen.stop(); self.retry("请在系统设置中允许麦克风后重试。"); return }
                 do {
                     try self.audio.prepare()
-                    self.status.stringValue = "正在连接豆包…"
+                    self.status.stringValue = "正在连接 \(self.provider)…"
                     var options = ["event": "start", "earlyButton": button,
                           "video": self.share.state == .on ? "display" : "window",
                           "clicks": self.clicks.state == .on ? "yes" : "no"]

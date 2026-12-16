@@ -7,9 +7,8 @@ import { validateVoice } from '../voice/session.js'
 import { report } from '../run.js'
 import { createActions, instructions, possibleRequest, validNavigationButton } from './actions.js'
 import { desktopReply } from './reply.js'
-import { apiKey, createSession, connectSeed, voiceOptions } from './seed.js'
+import { resolveProvider } from './providers.js'
 
-const asr = 'conversation.item.input_audio_transcription.'
 const labels = {
   'needs-accessibility': '未点击 · 请在辅助功能中允许 SkyDive',
   'select-window': '未选定窗口', 'no-call': 'DSH 未调用电脑工具', 'no-input': '未派发输入', unverified: '结果未确认，请展开查看',
@@ -63,7 +62,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         clearReply()
         const status = labels[state] ?? '请核对电脑操作回执'
         if (source) {
-          const origin = source === 'seed' ? 'Seed 工具请求' : source === 'direct' ? '语音直达' :
+          const origin = source === 'model' ? '模型工具请求' : source === 'direct' ? '语音直达' :
             source === 'intent' ? 'DSH 识别到操作请求' : '本机任务'
           const activity = origin + ' · ' + state
           notify({ flush: 'yes', answer: '等待本机回执', status: activity, activity })
@@ -90,7 +89,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
   function receive(event) {
     if (signal.aborted) return
     switch (event.type) {
-      case asr + 'started':
+      case 'speech.started':
         user = ''
         retracted = failedClick = usedTool = finalSpeech = operation = false
         if (desktop) {
@@ -99,15 +98,15 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         }
         actions.speech()
         break
-      case asr + 'failed':
+      case 'speech.failed':
         takeover(true)
         notify({ user: '识别失败，已暂停操作' })
         break
-      case 'input_audio_buffer.committed':
+      case 'speech.committed':
         actions.committed()
         break
-      case asr + 'delta':
-      case asr + 'completed':
+      case 'speech.delta':
+      case 'speech.completed':
         user = caption(event) || user
         notify({ user })
         if (stopWords.test(user.trim())) takeover(true)
@@ -156,14 +155,14 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         }
         clearReply()
         break
-      case 'response.output_text.delta':
+      case 'response.text.delta':
         if (reply) reply.delta(event.text ?? event.delta ?? event.transcript ?? event.content)
         else if (playing) notify({ answer: answer = (answer + caption(event)).slice(-400) })
         break
-      case 'response.output_text.done':
+      case 'response.text.done':
         reply?.finish(finalSpeech, event.text ?? event.transcript)
         break
-      case 'response.output_audio.delta': {
+      case 'response.audio.delta': {
         const data = event.audio ?? event.delta
         if (playing && typeof data === 'string') {
           if (reply) reply.audio(data)
@@ -171,14 +170,15 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         }
         break
       }
-      case 'response.function_call_arguments.done': {
+      case 'tools.call': {
         track(actions.accept(Array.isArray(event.items) ? event.items : [event.items]))
         break
       }
     }
   }
   return {
-    initial: createSession(prompt, actions.definitions(), voice), receive, takeover, turns: actions.turns,
+    initial: { type: 'session.create', session: { instructions: prompt, tools: actions.definitions(), voice } },
+    receive, takeover, turns: actions.turns,
     get paused() { return paused },
     settle: () => Promise.allSettled([...pending]),
   }
@@ -193,8 +193,10 @@ async function openPanel(signal, standalone) {
 // The host opens a single panel. Nothing is captured, sent or billed before
 // the local Start event. An EOF, error, or host stop tears down all producers.
 export async function realtimeSession(args, driver, signal, stats,
-  { open = openPanel, lookup = apiKey, connect = connectSeed, standalone = false, hosted = false, createClient } = {}) {
+  { open = openPanel, provider, standalone = false, hosted = false, createClient } = {}) {
   validateRealtime(args)
+  provider ??= await resolveProvider()
+  signal.throwIfAborted()
   const start = performance.now()
   const target = { app: args.app, windowId: args.windowId, mode: args.mode ?? 'preview' }
   const child = await open(signal, standalone)
@@ -277,7 +279,8 @@ export async function realtimeSession(args, driver, signal, stats,
     if (earlyButton && (target.mode !== 'background' || !validNavigationButton(earlyButton))) {
       throw new Error('Choose a single navigation button or leave the early action blank')
     }
-    const key = await lookup()
+    if (voice != null && !provider.voices.some(v => v.id === voice)) throw new Error('Unknown realtime voice')
+    const key = await provider.lookup?.()
     const selected = standalone ? {} : await driver.selectWindow(target, combined, stats)
     combined.throwIfAborted()
     const b = selected.bounds
@@ -307,7 +310,7 @@ export async function realtimeSession(args, driver, signal, stats,
       loop = conversation({ target, driver, signal, stats, notify, fail, earlyButton, screen, display, voice,
         send: e => { if (!signal.aborted) client.send(e) } })
       const onFailure = error => { if (!signal.aborted) fail(error) }
-      client = connect({ key, initial: loop.initial, signal, onFailure, onEvent(event) {
+      client = provider.connect({ key, initial: loop.initial, signal, onFailure, onEvent(event) {
         if (signal.aborted) return
         if (event.type !== 'session.created') return loop.receive(event)
         if (ready) {
@@ -328,7 +331,8 @@ export async function realtimeSession(args, driver, signal, stats,
   let setup
   try {
     combined.throwIfAborted()
-    notify({ ...target, ...(hosted && { hosted: 'yes' }), voices: JSON.stringify(voiceOptions) })
+    notify({ ...target, ...(hosted && { hosted: 'yes' }), provider: provider.label,
+      providerID: provider.id, voices: JSON.stringify(provider.voices) })
     for await (const line of lines) {
       if (combined.aborted) break
       if (line.length > 1000000) throw new Error('Invalid panel message')

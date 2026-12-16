@@ -41,7 +41,7 @@ test('credentials stay out of operations and must be private, regular files', as
   await assert.rejects(apiKey({ DSH_SKYDIVE_SEED_API_KEY: 'x\ny' }, home), /format/)
 })
 
-function session() {
+function session(model) {
   let socket
   const sent = [], events = [], errors = [], controller = new AbortController()
   class Socket extends EventTarget {
@@ -59,7 +59,8 @@ function session() {
       this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type, ...body }) }))
     }
   }
-  const client = connectSeed({ key: 'private', signal: controller.signal, initial: createSession('test', []),
+  const client = connectSeed({ key: 'private', signal: controller.signal, model,
+    initial: { type: 'session.create', session: { instructions: 'test', tools: [], voice: 'vv' } },
     onEvent: e => events.push(e), onFailure: e => errors.push(e.message) }, Socket)
   socket.dispatchEvent(new Event('open'))
   return { client, socket, sent, events, errors, controller }
@@ -95,4 +96,27 @@ test('batch results use original IDs and vendor errors never echo input', () => 
   socket.receive('error', { error: { message: 'private', code: 401 } })
   socket.close()
   assert.deepEqual(errors, ['Seed service error 401'])
+})
+
+test('the adapter maps normalized media, tool calls and receipts and retains the selected model after interruption', () => {
+  const { socket, sent, client, events, controller } = session('test-revision')
+  assert.equal(sent[0].session.model, 'test-revision')
+  assert.equal(sent[0].session.audio.output.voice, 'zh_female_vv_jupiter_bigtts')
+  socket.receive('session.created')
+  socket.receive('conversation.item.input_audio_transcription.started')
+  socket.receive('conversation.item.input_audio_transcription.completed', { transcript: '测试' })
+  socket.receive('response.output_audio.delta', { delta: 'audio' })
+  socket.receive('response.function_call_arguments.done', {
+    items: { call_id: 'test1', function: { name: 'inspect_1', arguments: '{}' } },
+  })
+  socket.receive('tools.call', { items: [] })
+  assert.deepEqual(events.map(e => e.type), ['session.created', 'speech.started', 'speech.completed',
+    'response.audio.delta', 'tools.call'])
+  assert.deepEqual(events.at(-1).items, [{ call_id: 'test1', name: 'inspect_1', arguments: '{}' }])
+  client.send({ type: 'tools.result', items: [{ id: 'test1', result: { status: 'observed' } }] })
+  assert.equal(sent.at(-1).items[0].call_id, 'test1')
+  assert.equal(sent.at(-1).type, 'conversation.item.create')
+  client.send({ type: 'session.update', session: { tools: [] } })
+  assert.equal(sent.at(-1).session.model, sent[0].session.model)
+  controller.abort()
 })

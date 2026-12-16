@@ -21,13 +21,13 @@ export async function smoke(ctx, agent, target, count, screenshot) {
       if (event.type === 'session.update') revision = event.session.tools[0].name.split('_').at(-1)
     },
   })
-  const speech = () => loop.receive({ type: 'conversation.item.input_audio_transcription.started' })
-  const commit = () => loop.receive({ type: 'input_audio_buffer.committed' })
+  const speech = () => loop.receive({ type: 'speech.started' })
+  const commit = () => loop.receive({ type: 'speech.committed' })
   const call = (tool, data, turn = revision) => ({
     name: tool + '_' + turn, call_id: 'local-' + ++id, arguments: JSON.stringify(data),
   })
   const receive = async (...items) => {
-    loop.receive({ type: 'response.function_call_arguments.done', items })
+    loop.receive({ type: 'tools.call', items })
     await loop.settle()
     if (failure) throw failure
   }

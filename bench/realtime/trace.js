@@ -8,7 +8,7 @@ export function trace({ events, speech, turns }) {
   const offset = event => event ? event.time - speech : null
   return {
     seedCalls: tools.length,
-    accepted: turns.filter(([source, name]) => source === 'seed' && name === 'computer_use').length,
+    accepted: turns.filter(([source, name]) => ['seed', 'model'].includes(source) && name === 'computer_use').length,
     dshRequests: events.filter(e => e.event === 'request' && e.allowed).length,
     nativeRequests: native.length,
     afterSpeechMs: {

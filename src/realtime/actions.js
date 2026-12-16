@@ -1,6 +1,5 @@
 import { metrics, report } from '../run.js'
 import { compile } from '../workflow.js'
-import { toolResults } from './seed.js'
 import { once } from 'node:events'
 
 export const instructions = [
@@ -71,7 +70,7 @@ function valid(schema, value) {
       Object.hasOwn(schema.properties, k) && valid(schema.properties[k], value[k]))
 }
 
-// Seed can fold a coordinate pair into the first argument even when the
+// Models can fold a coordinate pair into the first argument even when the
 // schema specifies two integers. Accept only one unambiguous bounded pair.
 function clickRequest(args) {
   if (!args || !valid(text, args.label) || Object.keys(args).some(k => !['label', 'point', 'x', 'y'].includes(k))) throw new Error()
@@ -156,7 +155,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     if (screen && !screen.enabled) return
     const next = definitions()
     send({ type: 'session.update', session: {
-      model: '1.3.0.0', tools: next,
+      tools: next,
       instructions: prompt + ' 上轮任务已结束，忽略旧目标。当前可调用 ' + next.map(t => t.name).join('、') +
         (screen ? '。' : '。如用户要求点击按钮，必须先调用 apply_' + revision + ' 并传 button，工具自己会验证按钮状态。'),
     } })
@@ -297,8 +296,8 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     return localButton('local-navigation', earlyButton)
   }
 
-  async function accept(items, source = 'seed') {
-    const remote = source === 'seed'
+  async function accept(items, source = 'model') {
+    const remote = source === 'model'
     if (signal.aborted) return
     if (!Array.isArray(items) || !items.length || items.length > 12 || items.some(item =>
       typeof item?.call_id !== 'string' || !item.call_id || item.call_id.length > 256)) throw new Error('Invalid tool call IDs')
@@ -319,13 +318,12 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
           result.status = busy ? 'busy' : 'interrupted'
           continue
         }
-        const payload = item.function ?? item
-        const tool = definitions(!remote).find(t => t.name === payload.name)
+        const tool = definitions(!remote).find(t => t.name === item.name)
         if (!tool) continue
         const name = tool.name.replace(/_\d+$/, '')
         if (constrained && name !== 'computer_use') continue
         let args
-        try { args = request(target, name, payload.arguments, available) } catch { continue }
+        try { args = request(target, name, item.arguments, available) } catch { continue }
         // A late model call can repeat the local navigation with a new ID,
         // even as part of a longer plan. Return the original status only for
         // the exact same request. Do not replay a prefix or assume success.
@@ -399,7 +397,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
       if (active === batch) active = undefined
       if (!busy && !combined.aborted && epoch === revision) continueAfterLaunch()
     }
-    if (remote && results.length && !signal.aborted) send(toolResults(results))
+    if (remote && results.length && !signal.aborted) send({ type: 'tools.result', items: results })
   }
   return { definitions, accept, earlyNavigation, speech, hypothesis, committed, correction, interrupt, constrain, pause, turns, get busy() { return !!active } }
 }

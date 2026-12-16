@@ -18,18 +18,18 @@ function session(options = {}) {
     screen: { enabled: true, task: desk.run, click: async () => ({ status: 'blocked' }), ...options },
     send: e => responses.push(e), fail: e => assert.fail(e) })
   function hear(kind, transcript) {
-    live.receive({ type: 'conversation.item.input_audio_transcription.' + kind, transcript })
+    live.receive({ type: 'speech.' + kind, transcript })
   }
   let id = 0
   function tool(name, params = {}) {
-    live.receive({ type: 'response.function_call_arguments.done', items: [{
+    live.receive({ type: 'tools.call', items: [{
       name: name + '_1', call_id: String(++id), arguments: JSON.stringify(params),
     }] })
   }
   function speak(delta = '操作完成') {
     live.receive({ type: 'response.created' })
-    live.receive({ type: 'response.output_audio.delta', audio: 'sample' })
-    live.receive({ type: 'response.output_text.delta', delta })
+    live.receive({ type: 'response.audio.delta', audio: 'sample' })
+    live.receive({ type: 'response.text.delta', delta })
     live.receive({ type: 'response.done' })
   }
   hear('started')
@@ -104,14 +104,14 @@ test('audio arriving before a late tool stays silent, even for app launches and 
     const p = session()
     p.hear('completed', '帮我切换一下')
     p.live.receive({ type: 'response.created' })
-    p.live.receive({ type: 'response.output_audio.delta', audio: 'hold' })
-    p.live.receive({ type: 'response.output_text.delta', delta: '这就来' })
+    p.live.receive({ type: 'response.audio.delta', audio: 'hold' })
+    p.live.receive({ type: 'response.text.delta', delta: '这就来' })
     p.tool(name, args)
     p.done.resolve({ summary: { calls: 1, inputs: 1, status: 'matched' } })
     await p.live.settle()
     p.speak('这就来')
     assert.ok(!p.updates.some(e => e.play || e.answer === '这就来'))
-    assert.ok(p.updates.some(e => e.activity === 'Seed 工具请求 · ' + name))
+    assert.ok(p.updates.some(e => e.activity === '模型工具请求 · ' + name))
     p.stop.abort()
   }
 })
@@ -119,11 +119,11 @@ test('audio arriving before a late tool stays silent, even for app launches and 
 test('ordinary speech streams after final text and user transcript, before audio ends', () => {
   const p = session()
   p.live.receive({ type: 'response.created' })
-  p.live.receive({ type: 'response.output_audio.delta', audio: 'first' })
-  p.live.receive({ type: 'response.output_text.done', text: '这是一个文档窗口。' })
+  p.live.receive({ type: 'response.audio.delta', audio: 'first' })
+  p.live.receive({ type: 'response.text.done', text: '这是一个文档窗口。' })
   assert.ok(!p.updates.some(e => e.play))
   p.hear('completed', '这是什么？')
-  p.live.receive({ type: 'response.output_audio.delta', audio: 'second' })
+  p.live.receive({ type: 'response.audio.delta', audio: 'second' })
   assert.deepEqual(p.updates.filter(e => e.play).map(e => e.play), ['first', 'second'])
   p.stop.abort()
 })
@@ -133,12 +133,12 @@ test('interrupted, inconsistent, or oversized desktop replies are discarded', ()
     const p = session({ enabled: false })
     p.hear('completed', '这是什么')
     p.live.receive({ type: 'response.created' })
-    p.live.receive({ type: 'response.output_audio.delta', audio: 'pending' })
-    p.live.receive({ type: 'response.output_text.delta', delta: '文档' })
+    p.live.receive({ type: 'response.audio.delta', audio: 'pending' })
+    p.live.receive({ type: 'response.text.delta', delta: '文档' })
     if (reason === 'takeover') p.live.takeover(true)
     if (reason === 'cancel') p.live.receive({ type: 'response.canceled' })
-    if (reason === 'overflow') p.live.receive({ type: 'response.output_audio.delta', audio: 'a'.repeat(705000) })
-    if (reason === 'mismatch') p.live.receive({ type: 'response.output_text.done', text: '已打开' })
+    if (reason === 'overflow') p.live.receive({ type: 'response.audio.delta', audio: 'a'.repeat(705000) })
+    if (reason === 'mismatch') p.live.receive({ type: 'response.text.done', text: '已打开' })
     if (reason === 'newTurn') p.hear('started')
     p.live.receive({ type: 'response.done' })
     assert.ok(!p.updates.some(e => e.play), reason)

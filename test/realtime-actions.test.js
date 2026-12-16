@@ -14,7 +14,7 @@ function setup(earlyButton) {
   return { actions, driver, sent, stats, controller }
 }
 const item = (id, args, name = 'apply_1') => ({ call_id: id, name, arguments: JSON.stringify(args) })
-const status = message => message.items.map(i => JSON.parse(i.content[0].text).status)
+const status = message => message.items.map(i => i.result.status)
 
 test('no action before speech, from stale tools, from malformed plans or from replays', async () => {
   const { actions, driver, sent } = setup()
@@ -191,7 +191,7 @@ test('takeover and a changed partial both discard early navigation candidates', 
   assert.equal(driver.calls.length, 0)
 })
 
-test('Seed point formats are bounded and unambiguous even when both coordinates arrive as x', async () => {
+test('Model point formats are bounded and unambiguous even when both coordinates arrive as x', async () => {
   const clicks = []
   const actions = createActions({ target: {}, signal: new AbortController().signal, send() {}, feedback() {},
     stats: metrics(), screen: { enabled: true, click(args) { clicks.push(args); return { status: 'preview' } } } })
