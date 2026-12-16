@@ -55,10 +55,17 @@ export function windowDriver(base, readAttachment) {
       if ((image.windowId !== undefined && image.windowId !== windowId) ||
           (image.appHandle !== undefined && image.appHandle !== appHandle)) throw new Error('Wrong screenshot target')
       if (image.data && typeof image.data === 'string') return { data: Buffer.from(image.data, 'base64') }
-      return readAttachment(image.attachment, signal)
+      return readAttachment(image.attachment ?? image, signal)
     },
     execute(args, signal, stats) {
-      return run(args, driver, signal, stats)
+      if (args.op !== 'watch') return run(args, driver, signal, stats)
+      // A disabled button visible during loading is not a readiness signal.
+      return run(args, { ...driver, async call(method, params, signal) {
+        const result = await call(method, params, signal)
+        if (method !== 'getState') return result
+        return { ...result, tree: result.tree.split('\n')
+          .filter(row => !/^\s*-?\s*(?:\[[^\]]+\] )?AX\w+\b[^"]*\bdisabled\b/.test(row)).join('\n') }
+      } }, signal, stats)
     },
   }
   return driver

@@ -133,3 +133,15 @@ test('preview never sends input; denied/hidden windows never produce frames', as
   await failure
   assert.equal(h.reads.length, 0)
 })
+
+test('a disabled control cannot satisfy a wait while the page is loading', async () => {
+  const d = fixture()
+  d.tree = '- AXButton disabled "Continue"\n  - [2] AXButton disabled "Continue"'
+  const driver = windowDriver(d)
+  const signal = AbortSignal.timeout(2000)
+  await driver.selectWindow(target, signal, metrics())
+  const watch = { ...target, op: 'watch', until: 'Continue', timeoutMs: 50 }
+  assert.equal((await driver.execute(watch, signal, metrics())).status, 'timeout')
+  d.tree = '- [1] AXButton "Continue"'
+  assert.equal((await driver.execute(watch, signal, metrics())).status, 'matched')
+})
