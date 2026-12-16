@@ -13,6 +13,7 @@
 | 选择应用和枚举窗口 | windows | app |
 | 读控件、定位标签或截图 | observe | app、windowId、可选 query、vision、screenOnly 或 table |
 | 等待窗口变化或指定文字 | watch | frame 或 until、timeoutMs |
+| 按顺序操作多个窗口（源码分支） | batch | steps、外层 mode |
 | 应用一组变更 | apply | menu、path、fields、enable、disable、submit、items 或 replacements |
 | 执行固定指令 | act | plan、mode、可选 frame 和 until |
 | 流式规划或本地快捷指令 | task | goal、mode、可选 until 和 rounds（默认 3，最多 12） |
@@ -21,6 +22,24 @@
 | 查本 Agent 最近 20 次耗时或停止当前操作 | history、stop | 无 |
 
 `app` 使用应用名、Bundle ID、路径或 DSH 支持的进程选择器。除语音面板外，只有一个可见窗口时可省略 `windowId`。多窗口先选定窗口，后续调用保持选择器一致。选择应用会走 DSH 授权，可能在后台启动它，预览也需要读取界面。
+
+## 一轮读取多个窗口
+
+源码分支支持一次向 `cua_flow` 提交 1 到 6 步。每步指定 `app`，同一应用有多个窗口时也要指定各自的 `windowId`。例如，从两个已授权的应用分别读取信息和可用字段。
+
+```json
+{
+  "op": "batch",
+  "steps": [
+    { "op": "observe", "app": "TextEdit" },
+    { "op": "observe", "app": "Preview", "query": "AXTextField" }
+  ]
+}
+```
+
+模型在同一轮收到按顺序排列的 `results`。只读操作也要经过对应应用的权限检查。子步骤支持 `observe`、`watch`、`act` 和 `apply`，不支持嵌套批次、`items`、截图和系统输入。需要根据新信息计算时，先读完再提交写入。已知的修改可以放进同一个批次，在最外层设 `"mode":"background"`。省略模式只会预览修改。
+
+执行前校验整批参数，执行时依次检查窗口和操作结果。如果前一步未确认就停止，`stoppedAt` 从 1 开始。窗口状态可能已经改变，先查看每步的 `inputs` 和结果，不能整批重试。异常时检查报错里的步骤和已确认输入数。步骤之间不会自动撤销。保存后回读段落仅能核对可见文字，文件是否已落盘还需要单独验证。
 
 ## 模式与隐私
 
