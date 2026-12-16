@@ -1,0 +1,88 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { metrics, run } from '../src/run.js'
+import { createActions } from '../src/realtime/actions.js'
+import { fixture } from './fixture.js'
+
+function setup() {
+  const driver = fixture(), sent = [], stats = metrics(), controller = new AbortController()
+  const actions = createActions({
+    target: { app: 'Example', windowId: 'main', mode: 'background' },
+    signal: controller.signal, send: msg => sent.push(msg), feedback() {}, stats,
+    execute: (args, signal, stats) => run(args, driver, signal, stats),
+  })
+  return { actions, driver, sent, stats, controller }
+}
+const item = (id, args, name = 'apply_1') => ({ call_id: id, name, arguments: JSON.stringify(args) })
+const status = message => message.items.map(i => JSON.parse(i.content[0].text).status)
+
+test('no action before speech, from stale tools, from malformed plans or from replays', async () => {
+  const { actions, driver, sent } = setup()
+  const input = { button: 'Increment' }
+  await actions.accept([item('a', input)])
+  actions.speech()
+  await actions.accept([item('a', input), item('b', { ...input, app: 'Other' }),
+    item('c', { path: ['Increment\nfind Send'] }), item('d', input, 'apply_0')])
+  assert.equal(driver.calls.length, 0)
+  assert.deepEqual(status(sent.at(-1)), ['rejected', 'rejected', 'rejected'])
+  await actions.accept([item('e', input), item('f', {}, 'inspect_1')])
+  assert.deepEqual(status(sent.at(-1)), ['dispatched', 'observed'])
+  await actions.accept([item('e', input)])
+  assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 1)
+})
+
+test('one tool can wait for a delayed screen and continue in silence without another utterance', async () => {
+  const { actions, driver, sent } = setup()
+  actions.speech()
+  setTimeout(() => { driver.tree += '\nReady now' }, 35)
+  await actions.accept([item('a', { until: 'Ready now' }, 'wait_1')])
+  assert.deepEqual(status(sent.at(-1)), ['matched'])
+  await actions.accept([item('b', { button: 'Increment', until: 'Count 1' })])
+  assert.deepEqual(status(sent.at(-1)), ['matched'])
+})
+
+test('interrupt in readback blocks save, discards the old batch and permits a corrected command', async () => {
+  const { actions, driver, sent, stats } = setup()
+  const render = value => { driver.tree = '- [1] AXTextField valueWritable=true "名称" = "' + value + '"\n- [2] AXButton "保存"' }
+  render('初稿')
+  const call = driver.call, values = []
+  let first = true
+  driver.call = async (method, params, signal) => {
+    const result = await call(method, params, signal)
+    if (method === 'setValue') {
+      values.push(params.value)
+      render(params.value)
+    }
+    if (first && method === 'getState' && values.length) { first = false; actions.speech() }
+    if (method === 'invoke') driver.tree += '\n保存完成'
+    return result
+  }
+  const edit = value => ({ fields: [{ label: '名称', value }], button: '保存', until: '保存完成' })
+  actions.speech()
+  await actions.accept([item('a', edit('松鼠')), item('b', edit('松鼠'))])
+  assert.deepEqual(status(sent.at(-1)), ['interrupted', 'interrupted'])
+  assert.equal(sent[0].type, 'session.update')
+  render('初稿')
+  await actions.accept([item('late', edit('松鼠'))])
+  await actions.accept([item('c', edit('松树'), 'apply_2')])
+  assert.deepEqual(values, ['松鼠', '松树'])
+  assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 1)
+  assert.equal(stats.dispatched, 3)
+  assert.deepEqual(status(sent.at(-1)), ['matched'])
+  assert.ok(!JSON.stringify(actions.turns).includes('松树'))
+})
+
+test('manual takeover latches until resume and fresh speech, approval denials stop a whole batch', async () => {
+  const { actions, driver, sent } = setup()
+  actions.pause(true)
+  actions.speech()
+  await actions.accept([item('a', { button: 'Increment' }, 'apply_2')])
+  actions.pause(false)
+  await actions.accept([item('b', { button: 'Increment' }, 'apply_3')])
+  assert.equal(driver.calls.length, 0)
+  actions.speech()
+  driver.approve = async () => false
+  await actions.accept([item('c', { button: 'Send' }, 'apply_3'), item('d', { button: 'Increment' }, 'apply_3')])
+  assert.deepEqual(status(sent.at(-1)), ['failed-check-window', 'interrupted'])
+  assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 0)
+})
