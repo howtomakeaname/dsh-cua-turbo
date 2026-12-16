@@ -203,6 +203,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             share.isEnabled = false
             share.title = "整屏共享（含通知）"
             clicks.title = "允许语音操作电脑"
+            clicks.state = .on
             clicks.target = self
             clicks.action = #selector(updateChoice)
             put(clicks, 20, 184, 206, 26)
@@ -213,7 +214,6 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             scope.setAccessibilityLabel("语音电脑任务模式")
             scope.toolTip = "全局任务可操作多个应用。单窗优先让已知应用直接执行。"
             if !hosted {
-                clicks.state = .on
                 scope.addItem(withTitle: "语音直达 · 每句执行")
                 detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n默认允许操作所有应用，说完前可先打开应用。\n取消勾选可仅看屏。点「结束」停止共享。"
             }
