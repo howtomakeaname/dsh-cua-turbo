@@ -410,7 +410,11 @@ export async function run(args, driver, signal, stats = metrics()) {
       // Never wait for a trailing model response or dispatch a queued step after success.
       if (verify || (!steps && args.until)) {
         const next = await surface.read()
-        if (verify && !verify(next)) return result('value-mismatch')
+        if (verify && !verify(next)) {
+          const mismatch = result('value-mismatch')
+          if (typed) mismatch.editReadback = 'unconfirmed-after-typing'
+          return mismatch
+        }
         if (confirmed(next)) return result('matched')
       }
     }

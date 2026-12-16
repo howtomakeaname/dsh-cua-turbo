@@ -194,7 +194,9 @@ test('clipboard preflight recovery types a verified selection once and saves onl
       assert.equal(r.trace[1].op, 'type')
       assert.deepEqual(attempts, ['a', 'paste', 'type', 's'])
     } else if (scenario === 'ignored') {
-      assert.equal((await result).status, 'value-mismatch')
+      const mismatch = await result
+      assert.equal(mismatch.status, 'value-mismatch')
+      assert.equal(mismatch.editReadback, 'unconfirmed-after-typing')
       assert.deepEqual(attempts, ['a', 'paste', 'type'])
     } else {
       await assert.rejects(result)

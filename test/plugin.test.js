@@ -588,3 +588,13 @@ test('form overview separates writable labels from static text, field contents a
   assert.match(batch.guidance, /enable/)
   assert.equal(view.form, undefined)
 })
+
+test('an acknowledged fallback without text readback is never described as a save', () => {
+  const { tool } = harness()
+  const failed = {status:'value-mismatch', editReadback:'unconfirmed-after-typing'}
+  for (const result of [failed, {status:failed.status, stoppedAt:1, results:[failed]}]) {
+    const { guidance } = JSON.parse(tool.output.render({},result)[0].text)
+    assert.match(guidance, /未执行后续保存/)
+    assert.match(guidance, /不要直接重试/)
+  }
+})

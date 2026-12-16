@@ -98,8 +98,11 @@ function feedback(result) {
       ? 'Stopped at the indicated one-based step. Inspect results and input counts. Do not repeat previous actions.'
       : 'Match each result to its own window. Never repeat a completed save.'
     const hints = result.results.filter(r => r.activeCell || r.gridFocused === false || r.paragraphs ||
-      r.saveReadback || r.columns || r.table || r.form || r.status === 'preview').map(feedback).filter(Boolean)
+      r.editReadback || r.saveReadback || r.columns || r.table || r.form || r.status === 'preview').map(feedback).filter(Boolean)
     return [prefix, ...new Set(hints)].join(' ')
+  }
+  if (result.editReadback === 'unconfirmed-after-typing') {
+    return '粘贴预检失败后，定向输入已派发，但回读未确认目标文字。已停止，未执行后续保存。不要直接重试或报完成。请用户聚焦编辑器后重新核对文稿和选区。'
   }
   if (result.includeMenus && result.status === 'observed') {
     return '只使用当前可用的 AXMenuItem。核对命令和选区后，传 op="act", includeMenus=true, frame=本次帧, plan="invoke 编号" 和已授权的 mode。不要点击菜单坐标。每条命令后核对选区和结果。'
