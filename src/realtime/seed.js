@@ -24,14 +24,25 @@ export async function apiKey(env = process.env, home = homedir()) {
   return key.trim()
 }
 
-export function createSession(instructions, tools) {
+// Keep the local preference stable when a provider's speaker ID changes.
+const speakers = new Map([
+  ['xiaoya', ['温柔小雅', 'multi_female_wenrouxiaoya_v3_uranus_bigtts']],
+  ['yunzhou', ['云舟 · 男声', 'multi_male_m191_v3_uranus_bigtts']],
+  ['zhixing', ['知性女声', 'multi_female_zhixingnv_v3_uranus_bigtts']],
+  ['vv', ['VV · 原声', 'zh_female_vv_jupiter_bigtts']],
+])
+export const voiceOptions = Array.from(speakers, ([id, [label]]) => ({ id, label }))
+
+export function createSession(instructions, tools, voice = voiceOptions[0].id) {
+  const speaker = speakers.get(voice)
+  if (!speaker) throw new Error('Unknown realtime voice')
   return {
     type: 'session.create',
     session: {
       model: '1.3.0.0', instructions, tools,
       audio: {
         input: { format: { type: 'pcm', rate: 16000 } },
-        output: { format: { type: 'pcm_s16le', rate: 24000 }, voice: 'zh_female_vv_jupiter_bigtts' },
+        output: { format: { type: 'pcm_s16le', rate: 24000 }, voice: speaker[1] },
       },
     },
     extension: { video: { frame_format: 'JPEG', frame_rate: 2 }, extra: { enable_proactive_speak: true } },

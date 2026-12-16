@@ -3,7 +3,26 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm, chmod, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apiKey, createSession, connectSeed, toolResults } from '../src/realtime/seed.js'
+import { apiKey, createSession, connectSeed, toolResults, voiceOptions } from '../src/realtime/seed.js'
+
+test('realtime voice presets change only the output speaker and default to Xiaoya', () => {
+  const base = createSession('test', [{ name: 'computer_use_1' }])
+  assert.equal(base.session.audio.output.voice, 'multi_female_wenrouxiaoya_v3_uranus_bigtts')
+  const ids = voiceOptions.map(option => option.id)
+  assert.deepEqual(ids, ['xiaoya', 'yunzhou', 'zhixing', 'vv'])
+  const voices = ids.map(id => {
+    const session = createSession('test', base.session.tools, id)
+    const speaker = session.session.audio.output.voice
+    session.session.audio.output.voice = base.session.audio.output.voice
+    assert.deepEqual(session, base)
+    return speaker
+  })
+  assert.equal(new Set(voices).size, ids.length)
+  assert.equal(voices.at(-1), 'zh_female_vv_jupiter_bigtts')
+  for (const id of ['constructor', 'unknown', null, { voice: 'vv' }]) {
+    assert.throws(() => createSession('test', [], id), /Unknown realtime voice/)
+  }
+})
 
 test('credentials stay out of operations and must be private, regular files', async t => {
   const home = await mkdtemp(join(tmpdir(), 'skydive-key-'))
