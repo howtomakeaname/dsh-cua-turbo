@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import { command } from '../src/commands.js'
 import { validate } from '../src/run.js'
+import { validateRealtime } from '../src/realtime/session.js'
 import { validateVoice } from '../src/voice/session.js'
 import { compile } from '../src/workflow.js'
 import { name } from '../src/plugin.js'
@@ -122,12 +123,13 @@ test('multiline examples and individual command samples match the public grammar
       const args = JSON.parse(body)
       assert.doesNotThrow(() => {
         if (args.op === 'voice') validateVoice(args)
+        else if (args.op === 'realtime') validateRealtime(args)
         else validate(compile(args))
       }, path + ' ' + body)
       covered.add(args.op)
     }
   }
-  for (const op of ['windows', 'observe', 'watch', 'act', 'apply', 'task', 'history', 'voice']) {
+  for (const op of ['windows', 'observe', 'watch', 'act', 'apply', 'task', 'history', 'voice', 'realtime']) {
     assert.ok(covered.has(op), 'Missing example for ' + op)
   }
   const samples = read('docs/reference.md').match(/^```text\n([\s\S]*?)\n```$/m)

@@ -60,3 +60,13 @@ local panel. A closed panel without results is not authorization to do anything.
 After a stop, do not replay. The last result and per-command metrics are returned
 when the panel closes. A typed task such as 把名称改为北京，然后保存 can also run
 locally against a uniquely named writable field and an exact 保存 button.
+
+Use `realtime` only when the user specifically requests a cloud voice and screen
+session and this operation appears in the schema. Select an app and an exact
+window ID with the user. Pass only op, app, windowId and optional mode. Default
+to preview. Use background only with explicit consent. The user chooses any
+display sharing, early navigation and cross-app clicks in the local panel.
+The panel sends audio, shared images and tool feedback to SeedRealtime once
+started. Takeover pauses actions while sharing continues. End the session to
+disconnect. Never put keys or transcripts into tool arguments. After a stop
+or uncertain input, check the actual window before trying anything else.
