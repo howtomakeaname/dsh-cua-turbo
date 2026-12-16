@@ -321,7 +321,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
         if (args.op === 'act' || screen) handled = true
         waiting = name === 'wait' ? args.until : undefined
         const current = metrics(), offset = performance.now() - start
-        feedback(name)
+        feedback(name, source)
         try {
           // A complete function call can precede the end of the user's
           // sentence. Only allow unambiguous navigation in that interval.

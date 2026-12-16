@@ -5,6 +5,7 @@ import { buildPanel } from '../voice/build.js'
 import { validateVoice } from '../voice/session.js'
 import { report } from '../run.js'
 import { createActions, instructions, validNavigationButton } from './actions.js'
+import { desktopReply } from './reply.js'
 import { apiKey, createSession, connectSeed, voiceOptions } from './seed.js'
 
 const asr = 'conversation.item.input_audio_transcription.'
@@ -42,7 +43,12 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
       '当前仅看屏，不能执行点击。可以告诉用户目标在哪里。',
   ].join('\n') : display ? instructions + ' 画面为用户选择的整个屏幕，只操作指定窗口。' : instructions
   let playing = false, paused = false, answer = '', user = '', retracted = false
-  let failedClick = false, desktopReply = false, usedTool = false, finalSpeech = false
+  let failedClick = false, reply, usedTool = false, finalSpeech = false
+  const desktop = !!screen?.task
+  function clearReply() {
+    playing = false
+    reply = undefined
+  }
   const pending = new Set()
   function track(job) {
     pending.add(job)
@@ -50,20 +56,20 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
   }
   const actions = createActions({ target, signal, stats, send, earlyButton, screen: screen && { ...screen, track }, prompt,
     execute: (args, signal, current) => driver.execute(args, signal, current),
-    feedback(state) {
+    feedback(state, source) {
       usedTool = true
-      if (screen?.task && state === 'computer_use') {
-        desktopReply = true
-        playing = false
-        notify({ flush: 'yes', answer: '正在等待电脑操作回执' })
-      } else if (desktopReply) {
-        // Proactive speech can claim completion while the driver is still
-        // working. Only a verified match can reopen audio on this turn.
-        desktopReply = state !== 'matched'
-        notify({ answer: labels[state] ?? '请核对电脑操作回执' })
+      if (desktop) {
+        clearReply()
+        const status = labels[state] ?? '请核对电脑操作回执'
+        if (source) {
+          const origin = source === 'seed' ? 'Seed 工具请求' : source === 'direct' ? '语音直达' : '本机任务'
+          const activity = origin + ' · ' + state
+          notify({ flush: 'yes', answer: '等待本机回执', status: activity, activity })
+        } else notify({ answer: status, status })
+        return
       }
       // Do not play an inferred success after a rejected or failed point.
-      if (!desktopReply && screen?.enabled && ['blocked', 'needs-accessibility', 'failed-check-window', 'preview'].includes(state)) {
+      if (screen?.enabled && ['blocked', 'needs-accessibility', 'failed-check-window', 'preview'].includes(state)) {
         failedClick = true
         playing = false
         notify({ flush: 'yes', answer: state === 'needs-accessibility' ? labels[state] : '没有点击，请核对位置和权限' })
@@ -75,7 +81,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
     if (paused === value || signal.aborted) return
     paused = value
     if (playing) send({ type: 'response.cancel' })
-    playing = false
+    clearReply()
     actions.pause(value)
     notify({ flush: 'yes', paused: value ? 'yes' : 'no' })
   }
@@ -84,7 +90,11 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
     switch (event.type) {
       case asr + 'started':
         user = ''
-        retracted = failedClick = desktopReply = usedTool = finalSpeech = false
+        retracted = failedClick = usedTool = finalSpeech = false
+        if (desktop) {
+          clearReply()
+          if (!paused) notify({ flush: 'yes', answer: '', activity: screen.enabled ? '正在听 · 尚无工具请求' : '仅看屏 · 未启用电脑工具' })
+        }
         actions.speech()
         break
       case asr + 'failed':
@@ -114,6 +124,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
           const final = event.transcript ?? event.text
           finalSpeech = !!final
           actions.committed(final)
+          reply?.check(finalSpeech)
           const correction = typeof final === 'string' && actions.correction(final)
           if (correction) {
             playing = false
@@ -123,26 +134,37 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         }
         break
       case 'response.created':
-        playing = !paused && !failedClick && !desktopReply && !screen?.direct
+        playing = !paused && !failedClick && !(desktop && usedTool) && !screen?.direct
+        reply = playing && desktop ? desktopReply(notify) : undefined
         answer = ''
         break
       case 'response.canceled':
-        playing = false
+        clearReply()
         actions.interrupt()
         notify({ flush: 'yes', status: '已打断，正在聆听' })
         break
       case 'response.done':
-        playing = false
-        if (screen?.enabled && screen.task && !screen.direct && finalSpeech && !usedTool && !paused) {
-          notify({ status: '仅语音回复 · 未调用电脑工具' })
+        reply?.finish(finalSpeech)
+        if (desktop && !screen.direct && finalSpeech && !usedTool && !paused) {
+          const status = !screen.enabled ? '仅看屏 · 未启用电脑工具' :
+            reply?.released ? '仅语音回复 · 未调用电脑工具' : '没有电脑操作回执 · 未调用电脑工具'
+          notify({ status, activity: status, ...(!reply?.released && { answer: '没有收到有效的工具请求' }) })
         }
+        clearReply()
         break
       case 'response.output_text.delta':
-        if (playing) notify({ answer: answer = (answer + caption(event)).slice(-400) })
+        if (reply) reply.delta(event.text ?? event.delta ?? event.transcript ?? event.content)
+        else if (playing) notify({ answer: answer = (answer + caption(event)).slice(-400) })
+        break
+      case 'response.output_text.done':
+        reply?.finish(finalSpeech, event.text ?? event.transcript)
         break
       case 'response.output_audio.delta': {
         const data = event.audio ?? event.delta
-        if (playing && typeof data === 'string') notify({ play: data })
+        if (playing && typeof data === 'string') {
+          if (reply) reply.audio(data)
+          else notify({ play: data })
+        }
         break
       }
       case 'response.function_call_arguments.done': {
