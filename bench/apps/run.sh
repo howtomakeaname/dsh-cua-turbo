@@ -38,7 +38,7 @@ cat > "$work/test.yml" <<EOF2
 - id: headless-runner
   disabled: true
 EOF2
-if [[ "${FLOW_OFFICE_CHECKS:-0}" != 1 ]]; then
+if [[ "${FLOW_OFFICE_CHECKS:-0}" != 1 && "${FLOW_CLIPBOARD_CHECK:-0}" != 1 ]]; then
 cat >> "$work/test.yml" <<EOF2
 - id: credentials
   disabled: false

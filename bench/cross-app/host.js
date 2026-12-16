@@ -48,7 +48,7 @@ export function guard(exec, trial) {
       return
   }
   if (exec.name === 'cua_run_code' && !a.sandbox_permissions && typeof a.code === 'string') {
-    if (row.group === 'flow' && row.tools.at(-1) === 'cua_flow') return
+    if (row.group === 'flow' && (trial.check || row.tools.at(-1) === 'cua_flow')) return
     if (
       row.group === 'builtin' &&
       !/\b(import|require|process|eval|Function|fetch|WebSocket|globalThis|XMLHttpRequest)\b/.test(a.code)
@@ -154,7 +154,12 @@ export function apply(ctx) {
   assert.match(work, /^\/private\/tmp\/desktop-apps\.\w+$/)
   assert.equal(realpathSync(process.cwd()), join(work, 'empty'))
   const route = ctx.agentDefaultModel.currentSelection()
-  assert.equal(route.provider, 'deepseek-official')
+  const check = process.env.FLOW_CLIPBOARD_CHECK === '1'
+  if (check)
+    ctx.on('llm/stream', () => {
+      throw new Error('No model in clipboard checks')
+    })
+  else assert.equal(route.provider, 'deepseek-official')
   const activate = process.env.FLOW_ACTIVATE === '1'
   const labeled = process.env.FLOW_LABELED === '1'
   const repetitions = Number(process.env.FLOW_TRIALS ?? 2)
@@ -176,6 +181,10 @@ export function apply(ctx) {
   ctx.tools.guard((exec) => {
     if (observer && exec.agent === observer) return
     const reason = guard(exec, current)
+    if (!reason && check && exec.name === 'cua' && exec.arguments.method === 'paste') {
+      current.row.simulatedFailures = (current.row.simulatedFailures ?? 0) + 1
+      return 'CLIPBOARD_UNAVAILABLE: Existing clipboard formats could not be preserved'
+    }
     if (reason && current && exec.agent === current.agent) {
       const key = exec.name === 'cua' ? exec.arguments.method : exec.name
       current.row.denied.push(key)
@@ -371,6 +380,7 @@ export function apply(ctx) {
       }
       timer = setTimeout(() => agent.cancel({ kind: 'hook', reason: 'trial timeout' }), limits.timeout)
       current = {
+        check,
         agent,
         activate,
         targets,
@@ -381,8 +391,51 @@ export function apply(ctx) {
         receipt: '__independent__',
         start: performance.now(),
       }
-      agent.followup(message)
-      await agent.whenIdle()
+      if (check) {
+        const steps = apps.slice(1).map(({ selector: app, windowId, index }) => {
+          const { original, expected } = spec.parts[index]
+          // Exercise both a compiled paragraph edit and a manual whole-text
+          // paste. The online trials never receive these deterministic steps.
+          if (index === 2) {
+            const plan = 'key cmd+a\npaste-json ' + JSON.stringify(expected.join('\n')) + '\nkey cmd+s'
+            return { op: 'act', app, windowId, plan }
+          }
+          return {
+            op: 'apply',
+            app,
+            windowId,
+            replacements: original.flatMap((line, j) => (line === expected[j] ? [] : [[line, expected[j]]])),
+          }
+        })
+        async function send(args) {
+          const { results } = await ctx.tools.execute({
+            agent,
+            signal: AbortSignal.timeout(30000),
+            calls: [{ type: 'tool-call', id: randomUUID(), name: 'cua_flow', arguments: JSON.stringify(args) }],
+          })
+          const result = results[0].result
+          if (result.isError) throw new Error(result.error.message)
+          return result.value
+        }
+        if (activate) {
+          for (const step of steps) {
+            const { app, windowId } = step
+            await send({ op: 'act', mode: 'drive', plan: 'activate', app, windowId })
+            await delay(450)
+            const result = await send({ ...step, mode: 'background' })
+            console.log('FOREGROUND', step.op, result.status, result.saveReadback, row.simulatedFailures)
+            if (result.saveReadback !== 'unchanged-after-shortcut')
+              throw new Error('Unexpected stop ' + result.status)
+          }
+        } else {
+          const result = await send({ op: 'batch', mode: 'background', steps })
+          if (result.stoppedAt)
+            throw new Error('Unexpected stop ' + result.status + ' on step ' + result.stoppedAt)
+        }
+      } else {
+        agent.followup(message)
+        await agent.whenIdle()
+      }
       row.totalMs = Math.round(performance.now() - current.start)
       clearTimeout(timer)
       current = undefined
@@ -390,6 +443,19 @@ export function apply(ctx) {
       const verdict = grade(spec, initial, await snapshot())
       const attempts = row.saves.reduce((a, b) => a + b, 0)
       const mistakes = apps.filter((a, k) => documents.has(a.task) && row.saves[k] !== 1).length
+      if (check) {
+        assert.ok(verdict.correct && !mistakes && row.simulatedFailures === 2 && !row.models)
+        console.log(
+          'CHECK',
+          JSON.stringify({
+            simulatedFailures: row.simulatedFailures,
+            models: row.models,
+            saves: row.saves,
+            ...verdict,
+          }),
+        )
+        return
+      }
       Object.assign(
         row,
         verdict,
@@ -408,6 +474,7 @@ export function apply(ctx) {
     }
   }
   async function main() {
+    if (check) return trial('bulletin', 1, 'flow')
     console.log(
       'ROUTE ' +
         JSON.stringify({

@@ -21,6 +21,7 @@
     "bench:apps": "bash bench/apps/run.sh",
     "bench:cross-app": "FLOW_CROSS_APP=1 bash bench/apps/run.sh",
     "bench:scenarios": "FLOW_SCENARIOS=1 bash bench/apps/run.sh",
+    "check:clipboard": "FLOW_CROSS_APP=1 FLOW_CLIPBOARD_CHECK=1 bash bench/apps/run.sh",
     "check:office": "FLOW_COMPLEX=1 FLOW_OFFICE_CHECKS=1 bash bench/apps/run.sh",
     "bench:extended": "FLOW_EXTENDED=1 FLOW_COMPLEX=1 bash bench/apps/run.sh",
     "bench:office": "FLOW_COMPLEX=1 bash bench/apps/run.sh",
