@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { visibleParagraphs, replaceLines, selectedDocument } from '../src/paragraphs.js'
+import { visibleParagraphs, replaceLines, selectedDocument, sameSelection } from '../src/paragraphs.js'
 
 const original = 'Source 🏔\n\nDetails pending\nFooter\n'
 function editor(text,selection = text) {
@@ -33,4 +33,17 @@ test('a manual paste fallback requires complete, stable, plain-text structure', 
   }
   assert.equal(selectedDocument(editor(original,original.slice(0,-1)), text), undefined)
   assert.equal(selectedDocument({...editor(original),incomplete:true}, text), undefined)
+})
+
+test('a complete editor permits a toolbar refresh without accepting a new keyboard target', () => {
+  const before = {focused:'one', tree:'- [0] AXWindow "Draft"\n  - AXGroup "Body"\n    ' +
+    editor(original).tree + '\n  - AXButton disabled "Copy"'}
+  const after = {...before,tree:before.tree.replace('AXButton disabled','[16] AXButton')}
+  assert.ok(sameSelection(before,after,'one'))
+  for (const other of [{...after,focused:'two'}, {...after,secureFocus:true}, {...after,incomplete:true},
+    {...after,image:{}}, {...after,bounds:{x:0}}, ...['Draft','Body','pending','[25]','selectedText='].map(key =>
+      ({...after,tree:after.tree.replace(key,'Other')})), ...['AXSheet','AXDialog','AXTextField focused'].map(role =>
+      ({...after,tree:after.tree+'\n  - [40] '+role}))]) {
+    assert.ok(!sameSelection(before,other,'one'))
+  }
 })

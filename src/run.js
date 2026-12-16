@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isEnd, limits, parsePlan, shortcut } from './commands.js'
 import { connect } from './connection.js'
 import { describe, dialogClosed, hasListItem, locate, menuCommand, postcondition, readField, rebind } from './controls.js'
-import { replaceLines, selectedDocument, visibleParagraphs } from './paragraphs.js'
+import { replaceLines, sameSelection, selectedDocument, visibleParagraphs } from './paragraphs.js'
 import { decode } from './stream.js'
 import { formGoal } from './workflow.js'
 import { evaluateTable, parseTable, validateTable } from './table.js'
@@ -131,6 +131,14 @@ export async function run(args, driver, signal, stats = metrics()) {
   const { windowId } = target
   const surface = new Surface(call, target, signal, stats, args)
   surface.expanded = target.first ? target.expanded : driver.snapshot?.needsLargeRead?.(target)
+  async function verifyEdit(replacement) {
+    if (!replacement) return surface.verifyUnchanged()
+    const previous = surface.view
+    const next = await surface.read()
+    if (previous.frame !== next.frame && !sameSelection(previous, next, windowId)) {
+      throw new Error('Window changed. Observe before resuming.')
+    }
+  }
   let lastButton, savedText, dialog, edits
   const completed = []
   const readback = (view, prior) => {
@@ -349,7 +357,7 @@ export async function run(args, driver, signal, stats = metrics()) {
       if (action.approval || edit) {
         if (surface.dirty) return resultAfterRefresh('reobserve')
         await approve({ app: args.app, windowId, mode, step, label: action.label })
-        await surface.verifyUnchanged()
+        await verifyEdit(edit ?? (step.op === 'paste' && selectedDocument(surface.view, step.text)))
         action = resolve(step, surface.view, target, mode)
       }
       const sent = now()
@@ -375,7 +383,7 @@ export async function run(args, driver, signal, stats = metrics()) {
         const replacement = edit ?? selectedDocument(surface.view, step.text)
         if (!replacement) throw error
         signal.throwIfAborted()
-        await surface.verifyUnchanged()
+        await verifyEdit(replacement)
         verify = replacement.verify
         const retry = resolve({ op: 'type', text: replacement.text }, surface.view, target, mode)
         response = await call(retry.op.method, retry.op.params)

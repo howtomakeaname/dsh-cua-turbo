@@ -70,3 +70,33 @@ export function selectedDocument(view, text) {
   if (!before || before.length > 64 || before.join('\n') === text || before.length !== text.split('\n').length) return
   return { text, verify: next => lines(next, false)?.join('\n') === text }
 }
+
+// Selecting a document can enable toolbar controls and renumber unrelated
+// elements. Only a verified full-text replacement can use this comparison.
+// Keep exact editor rows, their container paths and all keyboard targets.
+export function sameSelection(before, after, windowId) {
+  function signature(view) {
+    if (!windowId || view.focused !== windowId || view.image || !lines(view, true)) return
+    const path = [], editors = []
+    let window
+    for (const row of view.tree.split('\n')) {
+      const entry = /^(\s*)- (?:\[[\w.:-]+\] )?(AX\w+)\b/.exec(row)
+      if (!entry) continue
+      const [, indent, role] = entry
+      if (role === 'AXWindow') {
+        if (window || !row.includes('"')) return
+        window = row
+      }
+      if (/^AX(?:Dialog|Sheet|Alert|Popover|Menu)$/.test(role) ||
+          (role !== 'AXTextArea' && /\bfocused\b/.test(row.split('"')[0]))) return
+      while (path.at(-1)?.indent >= indent.length) path.pop()
+      if (role === 'AXTextArea' && area.test(row) && paragraph.test(row.replace(area, ''))) {
+        editors.push([...path.map(item => item.row), row])
+      }
+      path.push({indent:indent.length,row})
+    }
+    if (window && editors.length) return JSON.stringify([view.bounds, window, editors])
+  }
+  const expected = signature(before)
+  return !!expected && expected === signature(after)
+}
