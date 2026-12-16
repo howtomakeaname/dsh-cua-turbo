@@ -24,7 +24,7 @@ const parameters = {
     op: { type: 'string', enum: ['batch', 'apply', 'task', 'act', 'observe', 'watch', 'windows', 'apps', 'status', 'history', 'stop'],
       description: 'Use apply for labeled changes or task for adaptive work. observe is read-only.' },
     app: string('有进程号时将该数字原样作为字符串传入。Use the exact PID string when supplied. Otherwise use the application selector. DSH may launch after approval.'),
-    windowId: string('首次 observe 只传 app，省略 windowId。Only use a windowId returned for this app, never a process ID.'),
+    windowId: string('已知窗口号时使用该窗口号，未知时省略。Never substitute a process ID.'),
     query: string('Filter AX lines by literal terms separated by |, or search installed apps.'),
     includeMenus: { type: 'boolean', description: 'Expand native menu bar commands. Use observe with query to find AXMenuItem labels, then act with includeMenus=true, the same frame and one invoke ID.' },
     frame: string('Prior frame for change detection or stale input rejection.'),
@@ -54,7 +54,7 @@ const parameters = {
 
 // DSH scopes tool guidance to the tool's actual visibility. Keep existing
 // computer-use permissions and user-selected execution modes intact.
-const instructions = `用户指定进程号时，直接用 observe 和 app="进程号数字" 读取对应窗口，省略 windowId。文档名只用于核对。跨应用任务优先一次 op="batch",steps=[{"op":"observe","app":"进程号"},{"op":"observe","app":"另一进程号"}] 读取所需窗口。已知的多窗口修改可再用一个 batch，外层 mode="background"，每步一个 apply 或 act。依赖新数据时先看 results 再继续。按 stoppedAt 停下时绝不重做早先步骤。无需先查询 status、apps 或 windows。
+const instructions = `用户指定进程号时，直接用 observe 和 app="进程号数字" 读取对应窗口，有明确窗口号时传 windowId。文档名只用于核对。跨应用任务优先一次 op="batch",steps=[{"op":"observe","app":"进程号"},{"op":"observe","app":"另一进程号"}] 读取所需窗口。已知的多窗口修改可再用一个 batch，外层 mode="background"，每步一个 apply 或 act。依赖新数据时先看 results 再继续。按 stoppedAt 停下时绝不重做早先步骤。无需先查询 status、apps 或 windows。
 When using cua_flow for an authorized desktop edit, choose one workflow. The tool resolves the app and sole visible window, reads controls, checks changes and returns a fresh tree. Omit windowId unless already known. Set mode="background" for background execution. Missing mode only previews.
 • Known changes: op="apply". Use path for ordered navigation, enable/disable for lists of exact checkbox titles, fields for [title,value] pairs, submit for the final button. For an item's more-actions menu, menu is the item's name and path contains the menu command. Combine the entire edit and save. Inspect returned values.
 • 多条同类菜单操作合并成一次 apply，mode="background"。给出公共 path 和 submit。批量修改用 items=[{"menu":"旧名称","fields":[["字段","新值"]],"until":"列表里的新名称"},...]。批量查阅用 items=[{"menu":"名称"},...]，read=["字段名"]，submit="取消"。在 completed 中核对每项，避免逐个调用 act。
@@ -74,9 +74,14 @@ function repeatedTabTitle(tree) {
 }
 
 function feedback(result) {
-  if (result.results) return result.stoppedAt
-    ? 'Stopped at the indicated one-based step. Inspect results and input counts. Do not repeat previous actions.'
-    : 'Each entry in results belongs to one window. Compare all returned values to the goal. For plain-text paragraphs, combine changed complete lines in apply.replacements. Never repeat a completed save.'
+  if (result.results) {
+    const prefix = result.stoppedAt
+      ? 'Stopped at the indicated one-based step. Inspect results and input counts. Do not repeat previous actions.'
+      : 'Match each result to its own window. Never repeat a completed save.'
+    const hints = result.results.filter(r => r.activeCell || r.gridFocused === false || r.paragraphs ||
+      r.saveReadback || r.columns || r.table || r.status === 'preview').map(feedback).filter(Boolean)
+    return [prefix, ...new Set(hints)].join(' ')
+  }
   if (result.includeMenus && result.status === 'observed') {
     return '只使用当前可用的 AXMenuItem。核对命令和选区后，传 op="act", includeMenus=true, frame=本次帧, plan="invoke 编号" 和已授权的 mode。不要点击菜单坐标。每条命令后核对选区和结果。'
   }
@@ -118,7 +123,7 @@ function feedback(result) {
   if (result.saveReadback === 'repeat-blocked') return 'No new save was sent. Visible paragraphs match the previous save in this turn. Disk persistence is not independently proven. Check outstanding tasks in any other authorized window before finishing.'
   if (result.saveReadback === 'changed-after-shortcut') return 'Visible paragraphs changed after the save shortcut. Inspect before proceeding. Do not repeat the save.'
   if (result.status === 'observed' && result.paragraphs) {
-    return 'For authorized plain-text edits, use one op="apply", mode="background", replacements=[[oldLine,newLine],...]. Omit submit and until. It selects all, pastes, verifies, saves on Mac and returns updated paragraphs. Include only changed complete lines. If a source table needs computation, use observe with table on the source first.'
+    return '有 paragraphs 的纯文本文稿无需手动点击、选区或保存。For authorized plain-text edits, use one op="apply", mode="background", replacements=[[oldLine,newLine],...]. Omit submit and until. It selects all, pastes, verifies, saves on Mac and returns updated paragraphs. Include only changed complete lines. If a source table needs computation, use observe with table on the source first.'
   }
   if (['observed', 'dispatched', 'matched'].includes(result.status) && repeatedTabTitle(result.tree)) {
     return '窗口里有重名标签。切换用 AXTabButton 本身，子按钮可能是关闭。按当前 selected、地址和正文核对身份。只在用户要求关闭且选中页已经核实时才能关闭该页。每次关闭后编号会变化，按新树核对剩余页，勿复用旧 ID。'

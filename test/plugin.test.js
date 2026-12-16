@@ -532,3 +532,14 @@ for (const raw of [true,false]) {
     assert.equal(d.calls.filter(c=>c.method==='invoke').length,1)
   })
 }
+
+test('multi-window hints preserve focus evidence and deduplicate editor guidance', () => {
+  const { tool } = harness()
+  const doc = { status:'observed', paragraphs:['first','second'] }
+  const hint = gridFocused => JSON.parse(tool.output.render({}, {
+    status:'observed', results:[doc, doc, {status:'observed', activeCell:'D6', gridFocused}],
+  })[0].text).guidance
+  assert.equal(hint(true).match(/replacements/g).length, 1)
+  assert.match(hint(true), /expect activeCell=/)
+  assert.match(hint(false), /暂停输入/)
+})
