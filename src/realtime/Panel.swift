@@ -3,12 +3,14 @@ import AVFoundation
 import ImageIO
 
 let pipeLock = NSLock()
+let embedded = Bundle.main.object(forInfoDictionaryKey: "SkyDiveClient") as? Bool == true
+var output = FileHandle.standardOutput
 func send(_ packet: [String: String]) {
     guard var bytes = try? JSONSerialization.data(withJSONObject: packet) else { return }
     bytes.append(10)
     pipeLock.lock()
     defer { pipeLock.unlock() }
-    FileHandle.standardOutput.write(bytes)
+    output.write(bytes)
 }
 
 // Window mode encodes only the attachment provided by DSH.
@@ -46,7 +48,13 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     let answer = NSTextField(labelWithString: "")
     let navigation = NSTextField()
     let screen = SharedDisplay()
-    let standalone = CommandLine.arguments.contains("--screen")
+    let standalone = embedded || CommandLine.arguments.contains("--screen")
+    let command = NSTextField()
+    let runTask = NSButton()
+    let taskLabel = NSTextField(labelWithString: "电脑任务")
+    let receipt = NSTextView()
+    var approval: (id: String, window: NSWindow)?
+    var running = false
     let share = NSButton(checkboxWithTitle: "共享整个屏幕（含其他窗口和通知）", target: nil, action: nil)
     let clicks = NSButton(checkboxWithTitle: "允许语音跨应用点击", target: nil, action: nil)
     let toggle = NSButton()
@@ -61,7 +69,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
 
     func show(_ info: [String: String]) {
         let live = info["mode"] == "background"
-        window.setContentSize(NSSize(width: 450, height: live ? 386 : 318))
+        window.setContentSize(NSSize(width: 450, height: standalone ? 530 : live ? 386 : 318))
         window.title = "DSH-SkyDive   ·   SeedRealtime   ·   " + (live ? "后台操作" : "仅预览")
         window.delegate = self
         window.level = .floating
@@ -93,7 +101,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             field.usesSingleLineMode = true
         }
         func put(_ view: NSView, _ x: Int, _ y: Int, _ w: Int, _ h: Int) {
-            view.frame = NSRect(x: x, y: y, width: w, height: h)
+            view.frame = NSRect(x: x, y: y + (standalone ? 212 : 0), width: w, height: h)
             window.contentView?.addSubview(view)
         }
         if live {
@@ -106,12 +114,13 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             put(clicks, 234, 249, 200, 26)
         }
         if standalone {
-            window.title = "DSH-SkyDive   ·   实时语音"
-            title.stringValue = "语音看屏"
-            detail.stringValue = "麦克风和所选屏幕（含通知）将发送给豆包，按时长计费。\n直接说话即可。接管时仍在共享，点「结束」停止共享。"
+            window.title = "SkyDive"
+            title.stringValue = "实时语音"
+            detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n允许操作后可启动应用、搜索和点击，任务可交给 DSH。\n接管时仍在共享，点「结束」停止共享。"
             share.state = .on
             share.isEnabled = false
             share.title = "整屏共享（含通知）"
+            clicks.title = "允许语音操作电脑"
             clicks.target = self
             clicks.action = #selector(updateChoice)
             put(clicks, 20, 184, 230, 26)
@@ -119,6 +128,39 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             tip.textColor = .secondaryLabelColor
             tip.font = .systemFont(ofSize: 12)
             put(tip, 250, 184, 180, 22)
+            toggle.keyEquivalent = ""
+            taskLabel.font = .boldSystemFont(ofSize: 14)
+            taskLabel.lineBreakMode = .byTruncatingTail
+            command.placeholderString = "直接输入任务交给 DSH，无需共享屏幕"
+            command.usesSingleLineMode = true
+            command.target = self
+            command.action = #selector(submitTask)
+            runTask.title = "执行"
+            runTask.target = self
+            runTask.action = #selector(submitTask)
+            runTask.bezelStyle = .rounded
+            let rule = NSBox()
+            rule.boxType = .separator
+            let scroll = NSScrollView()
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.drawsBackground = false
+            receipt.isEditable = false
+            receipt.isSelectable = true
+            receipt.drawsBackground = false
+            receipt.font = .systemFont(ofSize: 12)
+            receipt.textColor = .secondaryLabelColor
+            receipt.string = "执行进度、结果和待确认的草稿会显示在这里。"
+            receipt.autoresizingMask = [.width]
+            receipt.textContainer?.widthTracksTextView = true
+            receipt.textContainer?.lineFragmentPadding = 0
+            put(rule, 20, 0, 410, 1)
+            put(taskLabel, 20, -41, 410, 24)
+            put(command, 20, -81, 320, 30)
+            put(runTask, 344, -84, 90, 35)
+            put(scroll, 20, -195, 410, 100)
+            receipt.frame = scroll.contentView.bounds
+            scroll.documentView = receipt
             updateChoice()
         }
         if !standalone { put(share, 20, live ? 249 : 181, live ? 210 : 410, 26) }
@@ -151,7 +193,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         screen.selected = { [weak self] ok in
             guard let self, !self.finished else { return }
             if ok {
-                self.window.title = "DSH-SkyDive   ·   整屏共享" + (self.clicks.state == .on ? "   ·   允许点击" : "")
+                self.window.title = "SkyDive   ·   整屏共享" + (self.clicks.state == .on ? "   ·   允许操作" : "")
                 self.microphone()
             } else {
                 self.retry("未选择屏幕，未连接")
@@ -174,7 +216,52 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             toggle.title = clicks.state == .on ? "开始跨应用点击" : "开始并允许操作"
             return
         }
-        toggle.title = clicks.state == .on ? "开始并允许点击" : "开始语音看屏"
+        toggle.title = clicks.state == .on ? "开始并允许操作" : "开始语音看屏"
+    }
+
+    @objc func submitTask() {
+        if running {
+            if connected && !paused { startOrPause() }
+            send(["event": "cancel"])
+            return
+        }
+        let text = command.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf16.count <= 2000 else {
+            taskLabel.stringValue = "请输入 1 至 2000 字的任务"
+            return
+        }
+        if connected && !paused { startOrPause() }
+        send(["event": "task", "text": text])
+    }
+
+    func taskUpdate(_ info: [String: String]) {
+        if let task = info["task"] { taskLabel.stringValue = task }
+        if let value = info["running"] {
+            running = value == "yes"
+            runTask.title = running ? "停止" : "执行"
+            command.isEnabled = !running
+        }
+        if let result = info["result"] {
+            receipt.string = result
+            receipt.textColor = .labelColor
+            receipt.scrollToBeginningOfDocument(nil)
+        }
+        if let id = info["dismiss"], approval?.id == id, let sheet = approval?.window {
+            approval = nil
+            window.endSheet(sheet, returnCode: .cancel)
+        }
+        guard let id = info["approval"], let detail = info["detail"], approval == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "允许本次电脑操作？"
+        alert.informativeText = detail
+        alert.addButton(withTitle: "拒绝")
+        alert.addButton(withTitle: "允许一次")
+        approval = (id, alert.window)
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, self.approval?.id == id, !self.finished else { return }
+            self.approval = nil
+            send(["event": "approval", "id": id, "allow": response == .alertSecondButtonReturn ? "yes" : "no"])
+        }
     }
 
     @objc func startOrPause() {
@@ -189,7 +276,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             status.stringValue = "请填写以打开、查看、展开或转到开头的按钮名，或留空。"
             return
         }
-        if clicks.state == .on && !AXIsProcessTrusted() {
+        if !standalone && clicks.state == .on && !AXIsProcessTrusted() {
             let option = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             _ = AXIsProcessTrustedWithOptions([option: true] as CFDictionary)
             status.stringValue = "请在辅助功能中允许此面板后再点开始，或关闭点击。"
@@ -250,6 +337,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     func handle(_ info: [String: String]) {
         guard !finished else { return }
         if info["app"] != nil { show(info) }
+        if standalone { taskUpdate(info) }
         if info["display"] != nil && connected && share.state == .on { screen.frame() }
         if info["cancelPoint"] != nil { cancelPoint() }
         if let token = info["point"] { point(token, info) }
@@ -305,6 +393,11 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
 
     func point(_ token: String, _ info: [String: String]) {
         func reject() { send(["event": "point", "id": token, "status": "blocked"]) }
+        if standalone && !AXIsProcessTrusted() {
+            taskLabel.stringValue = "单击需要在系统设置中允许 SkyDive 辅助功能"
+            reject()
+            return
+        }
         guard connected, !paused, pending == nil, share.state == .on, clicks.state == .on,
               let x = Int(info["x"] ?? ""), let y = Int(info["y"] ?? ""),
               let location = screen.point(x: x, y: y), let owner = permittedTarget(location) else { reject(); return }
@@ -364,7 +457,46 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
 }
 
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(embedded ? .regular : .accessory)
+let host = Process()
+if embedded {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    let candidates = [home + "/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node",
+                      "/opt/homebrew/bin/node", "/usr/local/bin/node"]
+    let menu = NSMenu()
+    let program = menu.addItem(withTitle: "SkyDive", action: nil, keyEquivalent: "")
+    program.submenu = NSMenu(title: "SkyDive")
+    program.submenu?.addItem(withTitle: "退出 SkyDive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    let edit = menu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "")
+    edit.submenu = NSMenu(title: "编辑")
+    for (title, action, key) in [("剪切", "cut:", "x"), ("复制", "copy:", "c"),
+                                  ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a")] {
+        edit.submenu?.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+    }
+    app.mainMenu = menu
+    do {
+        guard let node = candidates.first(where: FileManager.default.isExecutableFile(atPath:)),
+              let resources = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
+        host.executableURL = URL(fileURLWithPath: node)
+        host.arguments = [resources.appendingPathComponent("src/realtime/standalone.js").path, "--embedded"]
+        host.currentDirectoryURL = resources
+        let input = Pipe(), replies = Pipe()
+        host.standardInput = input
+        host.standardOutput = replies
+        try host.run()
+        output = input.fileHandleForWriting
+        guard dup2(replies.fileHandleForReading.fileDescriptor, STDIN_FILENO) != -1 else {
+            host.terminate()
+            throw CocoaError(.fileReadUnknown)
+        }
+    } catch {
+        let alert = NSAlert()
+        alert.messageText = "无法连接本机运行环境"
+        alert.informativeText = "请安装 DeepSeek Harness 或 Node.js 22 以上版本。"
+        alert.runModal()
+        exit(1)
+    }
+}
 let panel = RealtimePanel()
 let frames = DispatchQueue(label: "realtime.frames")
 DispatchQueue.global().async {

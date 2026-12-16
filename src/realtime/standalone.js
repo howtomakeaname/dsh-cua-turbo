@@ -1,15 +1,24 @@
-// Local user entry point. DSH tools never pass the standalone capability.
+// Local entry points. DSH tools cannot opt into standalone capabilities.
+import { EventEmitter } from 'node:events'
 import { realtimeSession } from './session.js'
+import { createDesktop } from '../client/controller.js'
 import { metrics } from '../run.js'
 
 const stop = new AbortController()
 process.once('SIGINT', () => stop.abort())
 process.once('SIGTERM', () => stop.abort())
-console.log('请在 SkyDive 面板选择权限，点开始后选择要共享的显示器。按 Esc 或结束可断开连接。')
+const embedded = process.argv.includes('--embedded')
+function attachedPanel() {
+  return Object.assign(new EventEmitter(), {
+    stdout: process.stdin, stdin: process.stdout,
+    kill() { process.stdin.pause() },
+  })
+}
 try {
-  const result = await realtimeSession({ op: 'realtime', app: 'SkyDive', windowId: 'screen' },
-    null, stop.signal, metrics(), { standalone: true })
-  console.log('会话已结束。已发送画面 ' + result.images + ' 帧，已派发点击 ' + result.metrics.dispatched + ' 次。')
+  await realtimeSession({ op: 'realtime', app: 'SkyDive', windowId: 'screen' },
+    null, stop.signal, metrics(), {
+      standalone: true, createClient: createDesktop, open: embedded ? attachedPanel : undefined,
+    })
 } catch (error) {
   if (!stop.signal.aborted) {
     console.error('实时会话已停止。' + error.message)

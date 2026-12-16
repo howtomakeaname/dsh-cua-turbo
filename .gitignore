@@ -10,3 +10,6 @@ coverage/
 .env.*
 .npmrc
 .credentials.yaml
+
+dist/*.app/
+dist/build-*/
