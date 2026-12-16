@@ -29,6 +29,12 @@ const clientTools = {
   computer_use: ['实际操作电脑，执行完整的多步请求，包括跨窗口读取、比较、按条件批量修改、保存和复核。多窗口直接调用并传 {}，仅限一个应用窗口时可给 app 名。操作限制由本机随完整语音一起接收。', object({ app: text })],
   ...screenTools,
 }
+// In global mode even a task that starts in one named app may need another
+// window later. The local session owns the scope, never the model.
+const globalTools = {
+  ...clientTools,
+  computer_use: ['执行完整电脑任务，包括跨应用、表格、文档和浏览器界面操作。只传 {}，本机会接收用户原话，按需定位和授权每个应用。', object({})],
+}
 const tools = {
   inspect: ['查看当前窗口的可见控件，可选按文字筛选。', object({ query: text })],
   wait: ['等待指定文字出现并返回最新窗口状态。', object({ until: text }, ['until'])],
@@ -79,7 +85,7 @@ function request(target, name, raw, tools) {
   if (name === 'click') return clickRequest(args)
   if (name === 'computer_use' && args && typeof args === 'object' && !Array.isArray(args)) {
     // The actual request comes only from the final speech transcript.
-    if (valid(clientTools.computer_use[1], args) && args.app && /^[\p{L}\p{N} ._+-]{1,64}$/u.test(args.app)) {
+    if (valid(tools.computer_use[1], args) && args.app && /^[\p{L}\p{N} ._+-]{1,64}$/u.test(args.app)) {
       return { op: 'computer_use', kind: 'window', app: args.app }
     }
     return { op: 'computer_use', kind: 'task' }
@@ -108,7 +114,8 @@ export function validNavigationButton(title) {
 }
 
 export function createActions({ target, signal, execute, send, feedback, stats, earlyButton, screen, prompt = instructions }) {
-  const available = !screen ? tools : !screen.enabled ? {} : screen.task ? clientTools : screenTools
+  const available = !screen ? tools : !screen.enabled ? {} : !screen.task ? screenTools :
+    screen.globalTasks ? globalTools : clientTools
   if (earlyButton && !validNavigationButton(earlyButton)) throw new Error('Expected one navigation button title')
   let revision = 1, active, heard = false, paused = false
   let utterance, invalidated = false, waiting, interruptedWait, previous, handled = false, local = false

@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { createActions } from '../src/realtime/actions.js'
 import { metrics } from '../src/run.js'
 
-function setup(enabled = true) {
+function setup(enabled = true, globalTasks = false) {
   const jobs = [], responses = []
   const actions = createActions({
     stats: metrics(), signal: new AbortController().signal, feedback() {},
-    screen: { enabled, task: async (task, signal) => {
+    screen: { enabled, globalTasks, task: async (task, signal) => {
       jobs.push({ task, signal })
       return { status: task.kind === 'open' ? 'dispatched' : 'prepared' }
     } },
@@ -98,6 +98,21 @@ test('an identified single window receives the entire user goal', async () => {
   assert.equal(jobs[0].task.kind, 'window')
   assert.equal(jobs[0].task.app, 'TextEdit')
   assert.equal(jobs[0].task.transcript, '请把报告标题改为每周进展，然后保存')
+})
+
+test('global voice tasks cannot be narrowed to the first app or split into duplicate inputs', async () => {
+  assert.deepEqual(setup(false, true).actions.definitions(), [])
+  const { actions, jobs, call } = setup(true, true)
+  const transcript = '读一下浏览器的标题，再去文本编辑里记下来'
+  const tool = actions.definitions().find(t => t.name === 'computer_use_1')
+  assert.deepEqual(tool.parameters.properties, {})
+  actions.speech()
+  const pending = call('computer_use', { app: 'Safari' })
+  assert.equal(jobs.length, 0)
+  actions.committed(transcript)
+  await pending
+  await call('computer_use', { app: 'TextEdit' })
+  assert.deepEqual(jobs.map(j => j.task), [{ op: 'computer_use', kind: 'task', transcript, opened: undefined }])
 })
 
 test('a completed launch can continue when the voice model goes silent, once only', async () => {

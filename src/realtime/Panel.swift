@@ -67,6 +67,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     let expand = NSButton()
     let share = NSButton(checkboxWithTitle: "共享整个屏幕（含其他窗口和通知）", target: nil, action: nil)
     let clicks = NSButton(checkboxWithTitle: "允许语音跨应用点击", target: nil, action: nil)
+    let scope = NSPopUpButton(frame: .zero, pullsDown: false)
     let toggle = NSButton()
     let stop = NSButton()
     let clickTag = Int64.random(in: 1...Int64.max)
@@ -202,11 +203,12 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             clicks.title = "允许语音操作电脑"
             clicks.target = self
             clicks.action = #selector(updateChoice)
-            put(clicks, 20, 184, 230, 26)
-            let tip = NSTextField(labelWithString: "未勾选时只看屏和对话")
-            tip.textColor = .secondaryLabelColor
-            tip.font = .systemFont(ofSize: 12)
-            put(tip, 250, 184, 180, 22)
+            put(clicks, 20, 184, 206, 26)
+            scope.addItems(withTitles: ["全局任务 · 跨应用", "单窗优先 · 快速操作"])
+            scope.selectItem(at: hosted ? 1 : 0)
+            scope.setAccessibilityLabel("语音电脑任务模式")
+            scope.toolTip = "全局任务可操作多个应用，每个应用仍需授权。单窗优先让已知应用直接执行。"
+            put(scope, 242, 179, 192, 32)
             toggle.keyEquivalent = ""
             taskLabel.font = .boldSystemFont(ofSize: 14)
             taskLabel.lineBreakMode = .byTruncatingTail
@@ -320,7 +322,8 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             toggle.title = clicks.state == .on ? "开始跨应用点击" : "开始并允许操作"
             return
         }
-        toggle.title = clicks.state == .on ? "开始并允许操作" : "开始语音看屏"
+        scope.isEnabled = clicks.state == .on
+        toggle.title = clicks.state == .on ? "开始并允许操作" : "仅看屏和对话"
     }
 
     @objc func submitTask() {
@@ -397,6 +400,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         }
         share.isEnabled = false
         clicks.isEnabled = false
+        scope.isEnabled = false
         navigation.isEnabled = false
         voice.isEnabled = false
         toggle.isEnabled = false
@@ -413,6 +417,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         voice.isEnabled = true
         share.isEnabled = !standalone
         clicks.isEnabled = share.state == .on
+        scope.isEnabled = standalone && clicks.state == .on
         navigation.isEnabled = clicks.state == .off
     }
 
@@ -430,6 +435,9 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                           "video": self.share.state == .on ? "display" : "window",
                           "clicks": self.clicks.state == .on ? "yes" : "no"]
                     options["voice"] = self.voice.selectedItem?.representedObject as? String
+                    if self.standalone && self.clicks.state == .on {
+                        options["scope"] = self.scope.indexOfSelectedItem == 0 ? "global" : "auto"
+                    }
                     send(options)
                 } catch {
                     self.screen.stop()
@@ -450,8 +458,10 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         toggle.title = value ? "继续操作" : "接管"
         status.stringValue = value ? "已接管 · 仍在共享音视频" : "正在聆听 · 可直接说话"
         if standalone {
-            barText.stringValue = value ? "SkyDive  ·  已接管" : "SkyDive  ·  正在聆听"
-            hint.stringValue = value ? "仍在共享 · 点右侧 × 结束" : "正在共享 · 可随时打断"
+            let mode = clicks.state == .off ? "仅看屏" : scope.indexOfSelectedItem == 0 ? "全局任务" : "单窗优先"
+            barText.stringValue = value ? "SkyDive  ·  已接管" : "SkyDive  ·  " + mode
+            hint.stringValue = value ? "仍在共享 · 点右侧 × 结束" :
+                clicks.state == .off ? "正在聆听 · 未启用语音操作" : "正在聆听 · 可随时打断"
             mic.image = NSImage(systemSymbolName: value ? "play.fill" : "pause.fill",
                                 accessibilityDescription: value ? "继续" : "接管")
             mic.toolTip = value ? "继续" : "接管"
