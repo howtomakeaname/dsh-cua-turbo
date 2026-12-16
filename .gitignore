@@ -10,6 +10,15 @@ coverage/
 .env.*
 .npmrc
 .credentials.yaml
+.dsh/
+.envrc
+*.key
+*.pem
+*.p8
+*.p12
+*.pfx
+*.mobileprovision
+skydive-realtime.json
 
 dist/*.app/
 dist/build-*/

@@ -1,3 +1,4 @@
+import { childEnvironment } from '../environment.js'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
@@ -186,7 +187,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
 async function openPanel(signal, standalone) {
   const binary = await buildPanel(signal, undefined, true)
   signal.throwIfAborted()
-  return spawn(binary, standalone ? ['--screen'] : [], { stdio: ['pipe', 'pipe', 'ignore'] })
+  return spawn(binary, standalone ? ['--screen'] : [], { env: childEnvironment(), stdio: ['pipe', 'pipe', 'ignore'] })
 }
 
 // The host opens a single panel. Nothing is captured, sent or billed before

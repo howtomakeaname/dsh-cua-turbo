@@ -1,3 +1,4 @@
+import { childEnvironment } from '../environment.js'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -53,9 +54,8 @@ export async function startBackend(signal, worker = new URL('./worker.js', impor
     await mkdir(cwd)
     await writeFile(patch, JSON.stringify(config(worker)), { mode: 0o600 })
     signal.throwIfAborted()
-    const env = { ...process.env, DSH_HOME: join(dir, 'home'), DSH_PERMISSION_MODE: 'read-only' }
+    const env = { ...childEnvironment(), DSH_HOME: join(dir, 'home'), DSH_PERMISSION_MODE: 'read-only' }
     env.DSH_SKYDIVE_STANDALONE = standalone ? '1' : '0'
-    delete env.DSH_SKYDIVE_SEED_API_KEY
     child = spawn(cli, ['headless', '--patch', patch, 'SkyDive'], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] })
   } catch (error) {
     await rm(dir, { recursive: true, force: true })

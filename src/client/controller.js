@@ -1,3 +1,4 @@
+import { childEnvironment } from '../environment.js'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -55,7 +56,7 @@ export function launcher() {
     const args = ['-a', found.path]
     if (query) args.push('https://www.google.com/search?q=' + encodeURIComponent(query))
     signal.throwIfAborted()
-    await execute('/usr/bin/open', args, { signal, timeout: 5000 })
+    await execute('/usr/bin/open', args, { env: childEnvironment(), signal, timeout: 5000 })
   }
   open.resolveApp = name => resolve?.(name)?.name
   return open

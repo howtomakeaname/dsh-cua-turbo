@@ -1,3 +1,4 @@
+import { childEnvironment } from '../environment.js'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { metrics, report, validate } from '../run.js'
@@ -17,7 +18,7 @@ export function validateVoice(args) {
 async function openPanel(signal) {
   const binary = await buildPanel(signal)
   signal.throwIfAborted()
-  return spawn(binary, [], { stdio: ['pipe', 'pipe', 'ignore'] })
+  return spawn(binary, [], { env: childEnvironment(), stdio: ['pipe', 'pipe', 'ignore'] })
 }
 
 const feedback = {

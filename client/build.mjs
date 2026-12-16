@@ -1,8 +1,10 @@
+import { childEnvironment } from '../src/environment.js'
 import { execFileSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { cp, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { basename, join, resolve } from 'node:path'
 import { buildPanel } from '../src/voice/build.js'
 
+const run = (file, args) => execFileSync(file, args, { env: childEnvironment() })
 const dist = resolve('dist')
 await mkdir(dist, { recursive: true })
 const root = await mkdtemp(join(dist, 'build-'))
@@ -22,14 +24,19 @@ try {
     .replace('<key>LSUIElement</key><true/>', '<key>SkyDiveClient</key><true/><key>CFBundleIconFile</key><string>SkyDive</string>')
   await writeFile(join(contents, 'Info.plist'), info)
   for (const path of ['src', 'locale', 'package.json', 'SKILL.md']) {
-    await cp(path, join(resources, path), { recursive: true, filter: path => !path.endsWith('.swift') })
+    await cp(path, join(resources, path), { recursive: true, async filter(file) {
+      const stat = await lstat(file)
+      if (stat.isSymbolicLink() || basename(file).startsWith('.')) return false
+      if (stat.isDirectory() || path === 'SKILL.md' || path === 'package.json') return true
+      return path === 'locale' ? file.endsWith('.json') : /\.(?:js|plist)$/.test(file)
+    } })
   }
   const iconset = join(root, 'SkyDive.iconset')
   await mkdir(iconset)
-  execFileSync('/usr/bin/swift', ['client/Icon.swift', iconset])
-  execFileSync('/usr/bin/iconutil', ['-c', 'icns', '-o', join(resources, 'SkyDive.icns'), iconset])
-  execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', app])
-  execFileSync('/usr/bin/codesign', ['--verify', '--strict', app])
+  run('/usr/bin/swift', ['client/Icon.swift', iconset])
+  run('/usr/bin/iconutil', ['-c', 'icns', '-o', join(resources, 'SkyDive.icns'), iconset])
+  run('/usr/bin/codesign', ['--force', '--sign', '-', app])
+  run('/usr/bin/codesign', ['--verify', '--strict', app])
   // Stage and sign everything before replacing the previous local build.
   try { await rename(destination, join(root, 'previous.app')) } catch (e) { if (e.code !== 'ENOENT') throw e }
   try { await rename(app, destination) } catch (e) {

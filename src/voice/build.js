@@ -1,3 +1,4 @@
+import { childEnvironment } from '../environment.js'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -5,7 +6,8 @@ import { arch, homedir, release } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-const execute = promisify(execFile)
+const run = promisify(execFile)
+const execute = (file, args, options) => run(file, args, { ...options, env: childEnvironment() })
 
 // No install script. Compile only an explicitly enabled local panel, once per
 // source revision. Build in a private directory and publish the bundle atomically.

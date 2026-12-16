@@ -35,11 +35,13 @@
     "./locale/*.json": "./locale/*.json"
   },
   "files": [
-    "src",
+    "src/**/*.js",
+    "src/**/*.swift",
+    "src/**/*.plist",
     "SKILL.md",
     "cordis.patch.yml",
-    "profiles",
-    "locale",
+    "profiles/*.yml",
+    "locale/*.json",
     "icon.svg",
     "BENCHMARK.md",
     "docs/README.en.md",
