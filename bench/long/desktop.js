@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { closeApp } from '../apps/desktop.js'
 import { connectPage, waitForPort } from './cdp.js'
 
+const edge = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
 const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 export async function launchBrowser(folder, spec) {
@@ -14,7 +15,7 @@ export async function launchBrowser(folder, spec) {
     translate: { enabled: false },
     intl: { accept_languages: 'zh-CN,zh,en-US,en' },
   }))
-  const child = spawn(chrome, [
+  const child = spawn(spec.edge ? edge : chrome, [
     '--user-data-dir=' + profile,
     '--remote-debugging-port=0',
     '--no-first-run', '--no-default-browser-check',
@@ -35,7 +36,7 @@ export async function launchBrowser(folder, spec) {
       await delay(150)
     }
     return {
-      folder, profile, selector: String(child.pid), name: 'Google Chrome', port, cdp,
+      folder, profile, selector: String(child.pid), name: spec.edge ? 'Microsoft Edge' : 'Google Chrome', port, cdp,
       close: async () => { cdp.close(); await closeApp(child) },
     }
   } catch (error) {

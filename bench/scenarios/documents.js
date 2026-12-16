@@ -15,7 +15,7 @@ function flat(type, content) {
     '<office:body><office:' + type + '>' + content + '</office:' + type + '></office:body></office:document>'
 }
 
-function sheet(rows) {
+export function sheet(rows) {
   const cell = value => '<table:table-cell office:value-type=' +
     (typeof value === 'number' ? '"float" office:value="' + value + '"' : '"string"') +
     '><text:p>' + value + '</text:p></table:table-cell>'

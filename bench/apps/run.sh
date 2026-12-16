@@ -19,12 +19,20 @@ if [[ "${FLOW_SCENARIOS:-0}" == 1 ]]; then
   entry=scenarios
   export FLOW_POINTER="${FLOW_POINTER:-static}"
 fi
+if [[ "${FLOW_CROSS_APP:-0}" == 1 ]]; then
+  entry=cross-app
+  export FLOW_POINTER="${FLOW_POINTER:-static}"
+fi
 cli="${DSH_CLI:-/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh}"
 credential="${DSH_HOME:-$HOME/.dsh}/.credentials.yaml"
 work=$(mktemp -d /private/tmp/desktop-apps.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 export DSH_HOME="$work/home" DSH_PERMISSION_MODE=read-only
 mkdir -p "$work/empty"
+if [[ "$entry" == cross-app ]]; then
+  export FLOW_TEXT_LAUNCHER="$work/open-text"
+  swiftc "$root/bench/cross-app/open-text.swift" -o "$FLOW_TEXT_LAUNCHER"
+fi
 "$cli" plugin --profile headless add "${FLOW_PACKAGE:-$root}"
 cat > "$work/test.yml" <<EOF2
 - id: headless-runner
