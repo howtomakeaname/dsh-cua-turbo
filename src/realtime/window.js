@@ -12,6 +12,7 @@ export function windowDriver(base, readAttachment) {
     signal.throwIfAborted()
     if (method === 'getState') {
       if (value.appHandle !== selected?.appHandle || value.windowId !== selected.windowId ||
+          value.windows?.some(w => w.windowId === selected.windowId && w.isOnScreen === false) ||
           !value.snapshotId || summarize(value).secureFocus) throw new Error('Protected or changed window')
     }
     return value
@@ -40,7 +41,8 @@ export function windowDriver(base, readAttachment) {
       const { appHandle, windowId } = await driver.connect(target, signal, { calls: 0 })
       await call('getState', { appHandle, windowId, ...treeLimits }, signal)
       const image = await call('screenshot', { appHandle, windowId }, signal)
-      if (image.windowId !== undefined && image.windowId !== windowId) throw new Error('Wrong screenshot target')
+      if ((image.windowId !== undefined && image.windowId !== windowId) ||
+          (image.appHandle !== undefined && image.appHandle !== appHandle)) throw new Error('Wrong screenshot target')
       if (image.data && typeof image.data === 'string') return { data: Buffer.from(image.data, 'base64') }
       return readAttachment(image.attachment, signal)
     },

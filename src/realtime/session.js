@@ -44,12 +44,16 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         user = ''
         actions.speech()
         break
+      case 'input_audio_buffer.committed':
+        actions.committed()
+        break
       case asr + 'delta':
       case asr + 'completed':
         user = event.type.endsWith('completed') ? caption(event) || user :
           event.text || event.transcript ? caption(event) : (user + caption(event)).slice(-400)
         notify({ user })
         if (stopWords.test(user.trim())) takeover(true)
+        if (event.type.endsWith('completed')) actions.committed()
         break
       case 'response.created':
         playing = !paused

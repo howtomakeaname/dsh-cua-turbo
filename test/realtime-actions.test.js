@@ -21,6 +21,7 @@ test('no action before speech, from stale tools, from malformed plans or from re
   const input = { button: 'Increment' }
   await actions.accept([item('a', input)])
   actions.speech()
+  actions.committed()
   await actions.accept([item('a', input), item('b', { ...input, app: 'Other' }),
     item('c', { path: ['Increment\nfind Send'] }), item('d', input, 'apply_0')])
   assert.equal(driver.calls.length, 0)
@@ -34,6 +35,7 @@ test('no action before speech, from stale tools, from malformed plans or from re
 test('one tool can wait for a delayed screen and continue in silence without another utterance', async () => {
   const { actions, driver, sent } = setup()
   actions.speech()
+  actions.committed()
   setTimeout(() => { driver.tree += '\nReady now' }, 35)
   await actions.accept([item('a', { until: 'Ready now' }, 'wait_1')])
   assert.deepEqual(status(sent.at(-1)), ['matched'])
@@ -59,11 +61,13 @@ test('interrupt in readback blocks save, discards the old batch and permits a co
   }
   const edit = value => ({ fields: [{ label: '名称', value }], button: '保存', until: '保存完成' })
   actions.speech()
+  actions.committed()
   await actions.accept([item('a', edit('松鼠')), item('b', edit('松鼠'))])
   assert.deepEqual(status(sent.at(-1)), ['interrupted', 'interrupted'])
   assert.equal(sent[0].type, 'session.update')
   render('初稿')
   await actions.accept([item('late', edit('松鼠'))])
+  actions.committed()
   await actions.accept([item('c', edit('松树'), 'apply_2')])
   assert.deepEqual(values, ['松鼠', '松树'])
   assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 1)
@@ -76,13 +80,41 @@ test('manual takeover latches until resume and fresh speech, approval denials st
   const { actions, driver, sent } = setup()
   actions.pause(true)
   actions.speech()
+  actions.committed()
   await actions.accept([item('a', { button: 'Increment' }, 'apply_2')])
   actions.pause(false)
   await actions.accept([item('b', { button: 'Increment' }, 'apply_3')])
   assert.equal(driver.calls.length, 0)
   actions.speech()
+  actions.committed()
   driver.approve = async () => false
   await actions.accept([item('c', { button: 'Send' }, 'apply_3'), item('d', { button: 'Increment' }, 'apply_3')])
   assert.deepEqual(status(sent.at(-1)), ['failed-check-window', 'interrupted'])
   assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 0)
+})
+
+test('a new utterance revokes late calls even when the desktop was idle', async () => {
+  const { actions, driver, sent } = setup()
+  actions.speech()
+  const original = actions.accept([item('old', { button: 'Increment' })])
+  assert.equal(driver.calls.length, 0)
+  actions.speech()
+  await original
+  actions.committed()
+  await actions.accept([item('late', { button: 'Increment' })])
+  assert.equal(driver.calls.length, 0)
+  actions.speech()
+  const pending = actions.accept([item('fresh', { button: 'Increment' }, 'apply_3')])
+  assert.equal(driver.calls.length, 0)
+  actions.committed()
+  await pending
+  assert.deepEqual(status(sent.at(-1)), ['dispatched'])
+})
+
+test('a complete navigation call may open a visible view before the utterance ends', async () => {
+  const { actions, driver } = setup()
+  driver.tree = '- [1] AXButton "查看详情"'
+  actions.speech()
+  await actions.accept([item('open', { button: '查看详情' })])
+  assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 1)
 })
