@@ -120,9 +120,11 @@ function render(_, value) {
 export function apply(ctx, config = {}) {
   const route = config.planner
   const voice = config.voice === true && process.platform === 'darwin'
-  const schema = voice ? { ...parameters, properties: {
-    ...parameters.properties, op: { ...parameters.properties.op, enum: [...parameters.properties.op.enum, 'voice'],
-      description: 'Use voice only upon explicit user request for the local voice panel, with an exact app and windowId. Omit other options except mode (preview or background).' },
+  const realtime = config.realtime === true && process.platform === 'darwin'
+  const panels = [...(voice ? ['voice'] : []), ...(realtime ? ['realtime'] : [])]
+  const schema = panels.length ? { ...parameters, properties: {
+    ...parameters.properties, op: { ...parameters.properties.op, enum: [...parameters.properties.op.enum, ...panels],
+      description: 'Only on explicit request: voice for local dictation, realtime for SeedRealtime cloud voice and window sharing. Require exact app and windowId. Omit other options except mode (preview or background).' },
   } } : parameters
   if (route !== undefined && (!route || typeof route.provider !== 'string' || !route.provider ||
       typeof route.model !== 'string' || !route.model)) throw new Error('planner requires provider and model')
@@ -169,7 +171,8 @@ export function apply(ctx, config = {}) {
       }
       const request = args
       args = compile(request)
-      const panel = voice && operation === 'voice'
+      const duplex = realtime && operation === 'realtime'
+      const panel = duplex || (voice && operation === 'voice')
       if (!panel) validate(args)
       if (exec.parent && ctx.tools.get('run_code', agent)) {
         if (panel) throw new Error('Use the voice panel from the standard preset')
@@ -186,7 +189,7 @@ export function apply(ctx, config = {}) {
       }
       if (active.has(agent)) throw new Error('Another desktop operation is running for this agent')
       const controller = new AbortController()
-      const signal = AbortSignal.any([exec.signal, controller.signal, shutdown.signal, AbortSignal.timeout(120000)])
+      const signal = AbortSignal.any([exec.signal, controller.signal, shutdown.signal, AbortSignal.timeout(duplex ? 300000 : 120000)])
       const stats = metrics()
       const started = performance.now()
       const entry = { controller }
@@ -202,7 +205,13 @@ export function apply(ctx, config = {}) {
         }
         driver.snapshot = snapshots.get(agent) ?? new Snapshot()
         snapshots.set(agent, driver.snapshot)
-        entry.promise = panel
+        if (duplex) {
+          entry.promise = Promise.all([import('./realtime/session.js'), import('./realtime/window.js')])
+            .then(([{ realtimeSession }, { windowDriver }]) => {
+              const capture = (ref, signal) => ctx.get('attachments').readImage(ref, signal)
+              return realtimeSession(args, windowDriver(driver, capture), signal, stats)
+            })
+        } else entry.promise = panel
           ? import('./voice/session.js').then(mod => mod.voiceSession(args, driver, signal, stats))
           : driver.execute(args, signal, stats)
         const result = await entry.promise

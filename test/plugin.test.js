@@ -239,6 +239,18 @@ test('same-turn replays through a different verb stop at the post-action frame',
   assert.equal(h.d.calls.filter(c => c.method === 'invoke').length, 3)
 })
 
+test('cloud voice requires its own opt-in and rejects model-provided connection details', async () => {
+  for (const config of [{}, { voice: true }, { realtime: true }, { voice: true, realtime: true }]) {
+    const h = harness({ config })
+    const ops = h.tool.parameters.properties.op.enum
+    assert.equal(ops.includes('realtime'), config.realtime === true && process.platform === 'darwin')
+    assert.equal(ops.includes('voice'), config.voice === true && process.platform === 'darwin')
+    await assert.rejects(h.call({ op: 'realtime', app: 'Fixture', windowId: 'main', url: 'invalid' }),
+      /Voice requires|Invalid operation/)
+    assert.equal(h.d.calls.length, 0)
+  }
+})
+
 test('voice is opt-in per instance and a model cannot prefill text or choose system input', async () => {
   const enabled = harness({ config: { voice: true } })
   const disabled = harness()
