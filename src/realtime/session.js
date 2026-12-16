@@ -42,7 +42,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
     pending.add(job)
     job.catch(fail).finally(() => pending.delete(job))
   }
-  const actions = createActions({ target, signal, stats, send, earlyButton, screen, prompt,
+  const actions = createActions({ target, signal, stats, send, earlyButton, screen: screen && { ...screen, track }, prompt,
     execute: (args, signal, current) => driver.execute(args, signal, current),
     feedback(state) {
       // Do not play an inferred success after a rejected or failed point.
@@ -82,11 +82,12 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         user = caption(event) || user
         notify({ user })
         if (stopWords.test(user.trim())) takeover(true)
-        else if (screen?.enabled && !retracted && /不要点|别点|先别动|不许点|取消点击|do not click|don't click/iu.test(user)) {
+        else if (screen?.enabled && !retracted && /不要点|别点|先别动|不许点|取消点击|do not click|don't click|算了|先不要|别打开|不要打开|别操作|取消操作|do not open|don't open|never mind/iu.test(user)) {
           retracted = true
           actions.interrupt()
         }
         if (event.type.endsWith('delta')) {
+          actions.hypothesis(event.text ?? event.delta ?? event.transcript)
           const navigation = actions.earlyNavigation(event.text ?? event.delta ?? event.transcript)
           if (navigation) track(navigation)
         }
@@ -142,7 +143,7 @@ async function openPanel(signal, standalone) {
 // The host opens a single panel. Nothing is captured, sent or billed before
 // the local Start event. An EOF, error, or host stop tears down all producers.
 export async function realtimeSession(args, driver, signal, stats,
-  { open = openPanel, lookup = apiKey, connect = connectSeed, standalone = false, createClient } = {}) {
+  { open = openPanel, lookup = apiKey, connect = connectSeed, standalone = false, hosted = false, createClient } = {}) {
   validateRealtime(args)
   const start = performance.now()
   const target = { app: args.app, windowId: args.windowId, mode: args.mode ?? 'preview' }
@@ -216,12 +217,13 @@ export async function realtimeSession(args, driver, signal, stats,
   }
   async function begin({ earlyButton, video, clicks }) {
     display = video === 'display'
-    crossApp = !standalone && clicks === 'yes'
+    crossApp = (hosted || !standalone) && clicks === 'yes'
     if ((standalone && (!display || earlyButton)) ||
-        (crossApp && (!display || target.mode !== 'background' || earlyButton))) {
+        (crossApp && !hosted && (!display || target.mode !== 'background' || earlyButton))) {
       throw new Error('Invalid sharing mode')
     }
-    const screen = standalone || crossApp ? { enabled: clicks === 'yes', click, task: desktop?.run } : undefined
+    const screen = standalone || crossApp ? { enabled: clicks === 'yes', click, task: desktop?.run, follow: desktop?.follow,
+      earlyOpen: !!desktop && clicks === 'yes' } : undefined
     if (earlyButton && (target.mode !== 'background' || !validNavigationButton(earlyButton))) {
       throw new Error('Choose a single navigation button or leave the early action blank')
     }
@@ -248,7 +250,7 @@ export async function realtimeSession(args, driver, signal, stats,
   let setup
   try {
     combined.throwIfAborted()
-    notify(target)
+    notify(hosted ? { ...target, hosted: 'yes' } : target)
     for await (const line of lines) {
       if (combined.aborted) break
       if (line.length > 1000000) throw new Error('Invalid panel message')
@@ -276,7 +278,7 @@ export async function realtimeSession(args, driver, signal, stats,
       } else if (msg.event === 'point' && (standalone || crossApp)) {
         if (pending && pending.id === msg.id) {
           if (crossApp && msg.status === 'target') pending.finish('target', msg)
-          else pending.finish(standalone && msg.status === 'dispatched' ? 'dispatched' : 'blocked')
+          else pending.finish(standalone && !hosted && msg.status === 'dispatched' ? 'dispatched' : 'blocked')
         }
       } else if (msg.event === 'pause' || msg.event === 'resume') {
         loop.takeover(msg.event === 'pause')

@@ -113,7 +113,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
   let revision = 1, active, heard = false, paused = false
   let utterance, invalidated = false, waiting, interruptedWait, previous, handled = false, local = false
   let candidate, navigationStatus
-  let transcript, opened
+  let transcript, opened, partial, prior, speechAt, finalAt, follow
   const seen = new Set(), turns = [], start = performance.now()
   const definitions = () => Object.entries(available).map(([name, [description, parameters]]) => ({
     type: 'function', name: name + '_' + revision, description, parameters,
@@ -121,6 +121,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
   // The wire protocol doesn't guarantee a response ID on calls. Rotate tool
   // names on handoff so even a never-before-seen, delayed call stays stale.
   function interrupt() {
+    follow?.abort()
     if (active && !active.signal.aborted && waiting) interruptedWait = waiting
     active?.abort()
     revision++
@@ -147,17 +148,53 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     previous = interruptedWait
     interruptedWait = undefined
     candidate = navigationStatus = undefined
-    transcript = opened = undefined
+    transcript = opened = partial = prior = finalAt = follow = undefined
+    speechAt = performance.now()
     handled = local = false
     invalidated = false
     heard = true
     utterance = new AbortController()
   }
+  function hypothesis(text) {
+    if (!screen?.task || !utterance || invalidated || paused || !heard || typeof text !== 'string') return
+    const next = text.toLowerCase().replace(/\s+/g, '')
+    if (next === partial) return
+    prior = partial && next.startsWith(partial) ? partial : undefined
+    partial = next
+  }
+  function earlyOpen(app) {
+    // A complete launch tool plus two growing hypotheses naming the app.
+    // Neither a caption nor a model prediction alone can dispatch anything.
+    if (!screen?.earlyOpen || !prior || !partial || transcript || !app) return false
+    const key = app.toLowerCase().replace(/\s+/g, '')
+    return key.length >= 2 && prior.includes(key) &&
+      !/别|不|算了|等等|举例|比如|怎么|如何|取消|停止|暂停|[?？]|don['’]?t|never|cancel|stop|example|howto/i.test(partial)
+  }
   function committed(final) {
-    if (typeof final === 'string' && final.length <= 2000) transcript = final.trim()
+    if (typeof final === 'string' && final.length <= 2000) {
+      transcript = final.trim()
+      finalAt = performance.now()
+    }
     if (screen?.task && !transcript) return
     utterance?.abort()
     utterance = undefined
+    continueAfterLaunch()
+  }
+  function continueAfterLaunch() {
+    if (!screen?.follow || !opened || !transcript || follow || active || handled ||
+        signal.aborted || paused || invalidated) return
+    const epoch = revision
+    follow = new AbortController()
+    const check = AbortSignal.any([signal, follow.signal, AbortSignal.timeout(7000)])
+    const job = (async () => {
+      let next
+      try { next = await screen.follow({ app: opened, transcript }, check) } catch { return }
+      if (check.aborted || revision !== epoch || active || handled || paused || invalidated ||
+          !['web_search', 'computer_use'].includes(next?.name)) return
+      await accept([{ name: next.name + '_' + epoch, arguments: JSON.stringify(next.args),
+        call_id: 'follow-' + epoch }], 'continuation')
+    })()
+    screen.track(job)
   }
   async function waitForCommit(signal) {
     const gate = utterance
@@ -242,6 +279,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
           }
         }
         if (screen && (handled || (opened && !['web_search', 'computer_use'].includes(name)))) continue
+        if (remote) follow?.abort()
         if (args.op === 'act' || screen) handled = true
         waiting = name === 'wait' ? args.until : undefined
         const current = metrics(), offset = performance.now() - start
@@ -255,9 +293,12 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
           combined.throwIfAborted()
           let output
           if (args.op === 'computer_use') {
-            await waitForCommit(combined)
+            const early = name === 'open_app' && earlyOpen(args.app)
+            if (!early) await waitForCommit(combined)
             combined.throwIfAborted()
-            if (!transcript) throw new Error('Missing final user request')
+            if (!early && !transcript) throw new Error('Missing final user request')
+            current.commitWaitMs = performance.now() - start - offset
+            current.earlyLaunch = Number(early)
             output = await screen.task({ ...args, transcript, opened }, combined, current)
             if (name === 'open_app' && output.status === 'dispatched' && !combined.aborted) {
               opened = args.app
@@ -282,14 +323,19 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
           } else if (k !== 'totalMs') stats[k] = (stats[k] ?? 0) + v
         }
         if (source === 'local-navigation' && revision === epoch) navigationStatus = result.status
-        turns.push({ name, source, status: result.status, atMs: Math.round(offset), ...report(current) })
+        const timing = screen?.task ? {
+          speechToToolMs: Math.round(start + offset - speechAt),
+          finalToToolMs: finalAt == null ? null : Math.round(start + offset - finalAt),
+        } : {}
+        turns.push({ name, source, status: result.status, atMs: Math.round(offset), ...timing, ...report(current) })
         if (!combined.aborted) feedback(result.status)
         if (!['matched', 'observed', 'dispatched', 'preview', 'prepared', 'reported'].includes(result.status)) batch.abort()
       }
     } finally {
       if (active === batch) active = undefined
+      if (!busy && !combined.aborted && epoch === revision) continueAfterLaunch()
     }
     if (remote && results.length && !signal.aborted) send(toolResults(results))
   }
-  return { definitions, accept, earlyNavigation, speech, committed, correction, interrupt, pause, turns, get busy() { return !!active } }
+  return { definitions, accept, earlyNavigation, speech, hypothesis, committed, correction, interrupt, pause, turns, get busy() { return !!active } }
 }

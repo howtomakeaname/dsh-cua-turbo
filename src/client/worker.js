@@ -1,4 +1,5 @@
 // Loaded only in the client's isolated DSH process.
+import { continuation } from './continuation.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
@@ -82,7 +83,9 @@ export function apply(ctx) {
       const { signal } = controller
       signal.throwIfAborted()
       let value
-      if (kind === 'search') {
+      if (kind === 'continuation') {
+        value = await continuation(ctx, agent, text, signal)
+      } else if (kind === 'search') {
         const { results } = await ctx.tools.execute({ agent, signal, calls: [{ type: 'tool-call',
           id: randomUUID(), name: 'web_search', arguments: JSON.stringify({ queries: [text] }) }] })
         const result = results[0]?.result

@@ -60,3 +60,92 @@ test('cancel queued tools on barge-in and never forward a URL, extra parameter o
   await call('web_search', { query: 'q', url: 'https://example.com' }, 2)
   assert.deepEqual(jobs, [])
 })
+
+test('only a complete launch tool with stable matching speech can get ahead of final ASR', async () => {
+  for (const [first, next, early] of [
+    ['调出日历', '调出日历让我看看', true],
+    ['Bring up Notes', 'Bring up Notes please', true],
+    ['调出日历', '调出日历，算了', false],
+    ['调出日历', '调出计算器', false],
+    ['调出日历', '调出日历', false],
+  ]) {
+    const results = []
+    const screen = { earlyOpen: true, enabled: true, async task(r) {
+      results.push(r); return { status: 'dispatched' }
+    } }
+    const actions = createActions({ screen, signal: new AbortController().signal, stats: metrics(),
+      send() {}, feedback() {} })
+    actions.speech()
+    actions.hypothesis(first)
+    actions.hypothesis(next)
+    assert.deepEqual(results, [])
+    const request = actions.accept([{ name: 'open_app_1', call_id: 'id',
+      arguments: JSON.stringify({ app: first.startsWith('Bring') ? 'Notes' : '日历' }) }])
+    await Promise.resolve()
+    assert.equal(results.length, Number(early))
+    if (early) actions.committed(next)
+    else actions.interrupt()
+    await request
+    assert.equal(results.length, Number(early))
+  }
+})
+
+test('an identified single window receives the entire user goal', async () => {
+  const { actions, jobs, call } = setup()
+  actions.speech()
+  actions.committed('请把报告标题改为每周进展，然后保存')
+  await call('computer_use', { app: 'TextEdit' })
+  assert.equal(jobs[0].task.kind, 'window')
+  assert.equal(jobs[0].task.app, 'TextEdit')
+  assert.equal(jobs[0].task.transcript, '请把报告标题改为每周进展，然后保存')
+})
+
+test('a completed launch can continue when the voice model goes silent, once only', async () => {
+  const jobs = [], pending = []
+  const actions = createActions({
+    stats: metrics(), signal: new AbortController().signal, feedback() {}, send() {},
+    screen: { enabled: true, task: async request => {
+      jobs.push(request)
+      return { status: request.kind === 'open' ? 'dispatched' : 'prepared' }
+    }, track: job => pending.push(job), follow: async ({ app, transcript }) => {
+      assert.equal(app, 'Firefox')
+      assert.equal(transcript, '用 Firefox 帮我查一查流星雨')
+      return { name: 'web_search', args: { query: '流星雨' } }
+    } },
+  })
+  actions.speech()
+  actions.committed('用 Firefox 帮我查一查流星雨')
+  await actions.accept([{ call_id: 'open', name: 'open_app_1', arguments: '{"app":"Firefox"}' }])
+  await Promise.all(pending)
+  await actions.accept([{ call_id: 'late', name: 'web_search_1', arguments: '{"query":"流星雨"}' }])
+  assert.equal(pending.length, 1)
+  assert.deepEqual(jobs.map(r => r.kind), ['open', 'search'])
+})
+
+test('local follow-up cannot replace a new voice turn', async () => {
+  const next = Promise.withResolvers(), calls = [], pending = []
+  const actions = createActions({
+    stats: metrics(), signal: new AbortController().signal, feedback() {}, send() {},
+    screen: { enabled: true, follow: () => next.promise, track: job => pending.push(job),
+      task: async job => { calls.push(job.kind); return { status: 'dispatched' } } },
+  })
+  actions.speech()
+  actions.committed('open a browser and find a railway map')
+  await actions.accept([{ call_id: 'open', name: 'open_app_1', arguments: '{"app":"Firefox"}' }])
+  actions.speech()
+  next.resolve({ name: 'web_search', args: { query: 'railway map' } })
+  await Promise.all(pending)
+  assert.deepEqual(calls, ['open'])
+})
+
+test('follow-up classifier cannot supply new search data or executable parameters', async () => {
+  const { continuation } = await import('../src/client/continuation.js')
+  const agent = { model: { current: () => ({}) }, session: { id: 'test' } }
+  const decide = line => continuation({ get: () => ({ async *stream() {
+    yield { type: 'text-delta', text: line }
+    yield { type: 'block-end', block: { type: 'text', text: line } }
+  } }) }, agent, { app: 'Browser', transcript: '查月球轨道' }, new AbortController().signal)
+  assert.deepEqual(await decide('SEARCH 月球轨道'), { name: 'web_search', args: { query: '月球轨道' } })
+  assert.deepEqual(await decide('TASK'), { name: 'computer_use', args: {} })
+  for (const input of ['SEARCH 不存在', 'TASK\nopen bad', 'NONE', 'CLICK 1 2']) assert.equal(await decide(input), null)
+})

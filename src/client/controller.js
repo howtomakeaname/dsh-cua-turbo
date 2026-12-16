@@ -164,5 +164,10 @@ export function createDesktop(notify, lifetime, { start = startBackend, open = l
     } else return false
     return true
   }
-  return { run, handle }
+  async function follow(request, signal) {
+    const worker = await backend
+    signal.throwIfAborted()
+    return worker?.run('continuation', request, signal)
+  }
+  return { run, handle, follow }
 }
