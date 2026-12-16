@@ -6,9 +6,17 @@ import { run } from '../run.js'
 // authorization. Never fall back to a display capture or follow frontmost focus.
 export function windowDriver(base, readAttachment) {
   let selected
+  let channel = Promise.resolve()
   async function call(method, params, signal) {
     signal.throwIfAborted()
-    const value = await base.call(method, params, signal)
+    // DSH uses a single program environment per agent. Serialize individual
+    // crossings, leaving the channel free between polls and during approvals.
+    const operation = channel.then(() => {
+      signal.throwIfAborted()
+      return base.call(method, params, signal)
+    })
+    channel = operation.catch(() => {})
+    const value = await operation
     signal.throwIfAborted()
     if (method === 'getState') {
       if (value.appHandle !== selected?.appHandle || value.windowId !== selected.windowId ||
@@ -27,10 +35,13 @@ export function windowDriver(base, readAttachment) {
       })
     },
     async selectWindow({ app, windowId }, signal, stats) {
-      const target = await connect({ op: 'windows', app, windowId }, (method, params) => {
-        stats.calls++
-        return call(method, params, signal)
-      })
+      const request = { op: 'windows', app, windowId }
+      // Reuse the handle from the user's window-selection tool invocation.
+      const target = base.connect ? await base.connect(request, signal, stats) :
+        await connect(request, (method, params) => {
+          stats.calls++
+          return call(method, params, signal)
+        })
       const visible = target.windows.filter(w => w.windowId === windowId && w.isOnScreen)
       if (visible.length !== 1) throw new Error('Select a visible window belonging to this app')
       selected = { app, windowId, appHandle: target.appHandle }
