@@ -44,6 +44,8 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     var idleTitle = ""
     let status = NSTextField(labelWithString: "")
     let sentFrames = NSTextField(labelWithString: "")
+    let voice = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceKey = "SkyDive.realtimeVoice"
     let detail = NSTextField(wrappingLabelWithString: "")
     let user = NSTextField(labelWithString: "")
     let answer = NSTextField(labelWithString: "")
@@ -272,6 +274,23 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             sentFrames.toolTip = "本次会话已发出的屏幕帧数。模型的工具调用和 DSH 执行回执单独显示。"
             put(sentFrames, 300, 62, 130, 22)
         }
+        if let json = info["voices"],
+           let presets = try? JSONDecoder().decode([[String: String]].self, from: Data(json.utf8)) {
+            let saved = UserDefaults.standard.string(forKey: voiceKey)
+            for preset in presets {
+                guard let id = preset["id"], let label = preset["label"] else { continue }
+                voice.addItem(withTitle: label)
+                voice.lastItem?.representedObject = id
+                if saved == id { voice.select(voice.lastItem) }
+            }
+            let caption = NSTextField(labelWithString: "音色")
+            caption.textColor = .secondaryLabelColor
+            caption.font = .systemFont(ofSize: 12)
+            voice.toolTip = "开始前选择回复音色，连接成功后会记住选择"
+            voice.setAccessibilityLabel("回复音色")
+            put(caption, 20, 21, 28, 20)
+            put(voice, 48, 14, 108, 34)
+        }
         put(toggle, 158, 14, 150, 35)
         put(stop, 310, 14, 124, 35)
         screen.selected = { [weak self] ok in
@@ -379,6 +398,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         share.isEnabled = false
         clicks.isEnabled = false
         navigation.isEnabled = false
+        voice.isEnabled = false
         toggle.isEnabled = false
         if share.state == .on {
             status.stringValue = "请在系统选择器中选择一块屏幕…"
@@ -390,6 +410,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         window.title = idleTitle
         status.stringValue = message
         toggle.isEnabled = true
+        voice.isEnabled = true
         share.isEnabled = !standalone
         clicks.isEnabled = share.state == .on
         navigation.isEnabled = clicks.state == .off
@@ -405,9 +426,11 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                 do {
                     try self.audio.prepare()
                     self.status.stringValue = "正在连接豆包…"
-                    send(["event": "start", "earlyButton": button,
+                    var options = ["event": "start", "earlyButton": button,
                           "video": self.share.state == .on ? "display" : "window",
-                          "clicks": self.clicks.state == .on ? "yes" : "no"])
+                          "clicks": self.clicks.state == .on ? "yes" : "no"]
+                    options["voice"] = self.voice.selectedItem?.representedObject as? String
+                    send(options)
                 } catch {
                     self.screen.stop()
                     self.audio.stop()
@@ -447,6 +470,9 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         if let token = info["point"] { point(token, info) }
         if info["ready"] != nil {
             connected = true
+            if let id = voice.selectedItem?.representedObject as? String {
+                UserDefaults.standard.set(id, forKey: voiceKey)
+            }
             toggle.isEnabled = true
             user.stringValue = ""
             answer.stringValue = ""

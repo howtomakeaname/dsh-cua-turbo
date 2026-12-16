@@ -194,23 +194,28 @@ test('standalone visual clicks require consent, a current frame and a model call
       kill() { this.killed = true; this.stdout.end() },
     })
     const ui = []
-    let rx, tools
+    let rx, tools, speaker
     child.stdin.on('data', chunk => ui.push(JSON.parse(chunk)))
     const result = realtimeSession({ ...target, mode: 'preview' }, null, AbortSignal.timeout(4000), metrics(), {
       standalone: true, open: async () => child, lookup: async () => 'private',
       connect({ onEvent, initial }) {
         rx = onEvent
         tools = initial.session.tools
+        speaker = initial.session.audio.output.voice
         queueMicrotask(() => rx({ type: 'session.created' }))
         return { close() {}, send() {}, image: () => true }
       },
     })
     await once(child.stdin, 'data')
     const emit = e => child.stdout.write(JSON.stringify(e) + '\n')
-    emit({ event: 'start', video: 'display', clicks })
+    const options = JSON.parse(ui[0].voices)
+    assert.equal(options[0].label, '温柔小雅')
+    const voice = options.find(option => option.label.includes('云舟')).id
+    emit({ event: 'start', video: 'display', clicks, voice })
     await once(child.stdin, 'data')
     await once(child.stdin, 'data')
     assert.deepEqual(tools.map(t => t.name), clicks === 'yes' ? ['click_1'] : [])
+    assert.equal(speaker, 'multi_male_m191_v3_uranus_bigtts')
     const click = (call_id, turn, x = 50) => rx({ type: 'response.function_call_arguments.done',
       items: [{ call_id, name: 'click_' + turn, arguments: JSON.stringify({ label: '目录', x, y: 330 }) }] })
     const speech = () => rx({ type: heard })
