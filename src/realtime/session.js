@@ -9,6 +9,7 @@ import { apiKey, createSession, connectSeed, voiceOptions } from './seed.js'
 
 const asr = 'conversation.item.input_audio_transcription.'
 const labels = {
+  'needs-accessibility': '未点击 · 请在辅助功能中允许 SkyDive',
   'select-window': '未选定窗口', 'no-call': 'DSH 未调用电脑工具', 'no-input': '未派发输入', unverified: '结果未确认，请展开查看',
   open_app: '正在打开应用', web_search: '正在搜索', computer_use: '正在处理电脑任务', prepared: '草稿已就绪，尚未发送', reported: '请核对执行结果', unavailable: '任务未完成，请查看详情',
   click: '正在定位点击目标', blocked: '未点击，请核对目标或权限', inspect: '正在查看窗口', wait: '等待界面变化', apply: '正在核对控件', navigate: '正在导航',
@@ -61,10 +62,10 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         notify({ answer: labels[state] ?? '请核对电脑操作回执' })
       }
       // Do not play an inferred success after a rejected or failed point.
-      if (!desktopReply && screen?.enabled && ['blocked', 'failed-check-window', 'preview'].includes(state)) {
+      if (!desktopReply && screen?.enabled && ['blocked', 'needs-accessibility', 'failed-check-window', 'preview'].includes(state)) {
         failedClick = true
         playing = false
-        notify({ flush: 'yes', answer: '没有点击，请核对位置和权限' })
+        notify({ flush: 'yes', answer: state === 'needs-accessibility' ? labels[state] : '没有点击，请核对位置和权限' })
       }
       notify({ status: labels[state] ?? '请核对窗口状态' })
     },
@@ -329,6 +330,7 @@ export async function realtimeSession(args, driver, signal, stats,
       } else if (msg.event === 'point' && (standalone || crossApp)) {
         if (pending && pending.id === msg.id) {
           if (crossApp && msg.status === 'target') pending.finish('target', msg)
+          else if (msg.status === 'needs-accessibility') pending.finish('needs-accessibility')
           else pending.finish(standalone && !hosted && msg.status === 'dispatched' ? 'dispatched' : 'blocked')
         }
       } else if (msg.event === 'pause' || msg.event === 'resume') {

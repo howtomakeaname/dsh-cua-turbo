@@ -73,6 +73,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     let clickTag = Int64.random(in: 1...Int64.max)
     var pending: String?
     var marker: NSPanel?
+    var requestedAccessibility = false
     var connected = false, paused = false, finished = false
     var monitor: Any?
     var bounds = CGRect.zero
@@ -555,48 +556,49 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
 
     func point(_ token: String, _ info: [String: String]) {
         func reject() { send(["event": "point", "id": token, "status": "blocked"]) }
-        if standalone && !AXIsProcessTrusted() {
-            taskLabel.stringValue = "单击需要在系统设置中允许 SkyDive 辅助功能"
-            reject()
-            return
-        }
         guard connected, !paused, pending == nil, share.state == .on, clicks.state == .on,
               let x = Int(info["x"] ?? ""), let y = Int(info["y"] ?? ""),
-              let location = screen.point(x: x, y: y), let owner = permittedTarget(location) else { reject(); return }
-        let top = CGDisplayBounds(CGMainDisplayID()).height
-        let frame = NSRect(x: location.x - 16, y: top - location.y - 16, width: 32, height: 32)
-        let ring = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        ring.isOpaque = false
-        ring.backgroundColor = .clear
-        ring.ignoresMouseEvents = true
-        ring.level = .statusBar
-        ring.contentView?.wantsLayer = true
-        ring.contentView?.layer?.cornerRadius = 16
-        ring.contentView?.layer?.borderWidth = 3
-        ring.contentView?.layer?.borderColor = NSColor.systemBlue.cgColor
-        ring.orderFrontRegardless()
-        marker = ring
+              let location = screen.point(x: x, y: y) else { reject(); return }
+        if !AXIsProcessTrusted() {
+            if !requestedAccessibility {
+                requestedAccessibility = true
+                let option = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+                _ = AXIsProcessTrustedWithOptions([option: true] as CFDictionary)
+            }
+            taskLabel.stringValue = "单击需要在系统设置中允许 SkyDive 辅助功能"
+            send(["event": "point", "id": token, "status": "needs-accessibility"])
+            return
+        }
+        guard let owner = permittedTarget(location) else { reject(); return }
+        let routeToHost = !standalone || hosted
+        let frame = routeToHost ? nil : targetWindow(location, owner)?.bounds
+        let cue = ClickCue.panel(at: location, window: frame, display: screen.area)
+        marker?.orderOut(nil)
+        marker = cue
+        cue.orderFrontRegardless()
         pending = token
         status.stringValue = "准备点击蓝圈位置 · 按 Esc 结束"
         // A DSH target goes through a second, window-scoped authorization
         // and hit check. Start that work immediately; keep the visual cue.
-        let routeToHost = !standalone || hosted
         DispatchQueue.main.asyncAfter(deadline: .now() + (routeToHost ? 0 : 0.65)) {
             guard self.pending == token else { return }
-            if routeToHost {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                    ring.orderOut(nil)
-                    if self.marker === ring { self.marker = nil }
-                }
-            } else {
-                self.marker?.orderOut(nil)
-                self.marker = nil
-            }
             self.pending = nil
+            // Remove our own overlay before the final accessibility hit test.
+            cue.orderOut(nil)
+            self.marker = nil
             guard !self.finished, !self.paused, self.screen.point(x: x, y: y) == location,
                   let element = permittedTarget(location), CFEqual(owner, element) else { reject(); return }
+            func flash(_ duration: Double) {
+                self.marker = cue
+                cue.orderFrontRegardless()
+                DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+                    cue.orderOut(nil)
+                    if self.marker === cue { self.marker = nil }
+                }
+            }
             if routeToHost {
                 guard var hit = windowAt(location, element) else { reject(); return }
+                flash(0.65)
                 hit["event"] = "point"
                 hit["id"] = token
                 hit["status"] = "target"
@@ -611,6 +613,8 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                 event.setIntegerValueField(.mouseEventClickState, value: 1)
                 event.post(tap: .cghidEventTap)
             }
+            (cue.contentView as? ClickCue)?.press()
+            flash(0.18)
             send(["event": "point", "id": token, "status": "dispatched"])
         }
     }

@@ -13,7 +13,7 @@ final class SharedDisplay: NSObject, SCContentSharingPickerObserver, SCStreamDel
     private var waiting = false
     private var selecting = false
     private var display: CGDirectDisplayID?
-    private var area = CGRect.zero
+    private(set) var area = CGRect.zero
     var selected: ((Bool) -> Void)?
     var ended: (() -> Void)?
 
@@ -153,9 +153,7 @@ func permittedTarget(_ point: CGPoint) -> AXUIElement? {
     return item
 }
 
-// For a hosted session report geometry only. DSH authorizes the app and
-// dispatches the click with its own approved window handle.
-func windowAt(_ point: CGPoint, _ element: AXUIElement) -> [String: String]? {
+func targetWindow(_ point: CGPoint, _ element: AXUIElement) -> (pid: pid_t, bounds: CGRect)? {
     var pid: pid_t = 0
     var windowRef: CFTypeRef?
     guard AXUIElementGetPid(element, &pid) == .success,
@@ -171,7 +169,88 @@ func windowAt(_ point: CGPoint, _ element: AXUIElement) -> [String: String]? {
     guard AXValueGetValue(pos as! AXValue, .cgPoint, &origin),
           AXValueGetValue(size as! AXValue, .cgSize, &extent),
           CGRect(origin: origin, size: extent).contains(point) else { return nil }
-    return ["pid": String(pid), "left": "\(origin.x)", "top": "\(origin.y)",
-            "width": "\(extent.width)", "height": "\(extent.height)",
+    return (pid, CGRect(origin: origin, size: extent))
+}
+
+// Only geometry crosses the pipe. The host must authorize and recheck the window.
+func windowAt(_ point: CGPoint, _ element: AXUIElement) -> [String: String]? {
+    guard let (pid, frame) = targetWindow(point, element) else { return nil }
+    return ["pid": String(pid), "left": "\(frame.minX)", "top": "\(frame.minY)",
+            "width": "\(frame.width)", "height": "\(frame.height)",
             "px": "\(point.x)", "py": "\(point.y)"]
+}
+
+// A click-through cue only. The pointer tip is the original Quartz hit,
+// including on displays above or to the left of the primary display.
+final class ClickCue: NSView {
+    override var isFlipped: Bool { true }
+    private var tip = CGPoint.zero
+    private var border: CGRect?
+    private var pressed = false
+
+    static func panel(at point: CGPoint, window: CGRect?, display: CGRect) -> NSPanel {
+        let pointer = CGRect(x: point.x - 32, y: point.y - 32, width: 64, height: 64)
+        let target = window?.intersection(display)
+        let rect = (target ?? .null).union(pointer).integral.intersection(display)
+        let frame = CGRect(x: rect.minX, y: CGDisplayBounds(CGMainDisplayID()).height - rect.maxY,
+                           width: rect.width, height: rect.height)
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.backgroundColor = .clear
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        let cue = ClickCue(frame: CGRect(origin: .zero, size: rect.size))
+        cue.setAccessibilityElement(false)
+        cue.tip = CGPoint(x: point.x - rect.minX, y: point.y - rect.minY)
+        cue.border = target?.offsetBy(dx: -rect.minX, dy: -rect.minY)
+        panel.contentView = cue
+        return panel
+    }
+
+    func press() {
+        pressed = true
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let blue = NSColor(srgbRed: 0.12, green: 0.43, blue: 1, alpha: 1)
+        if let border, border.width > 24, border.height > 24 {
+            NSGraphicsContext.saveGraphicsState()
+            let glow = NSShadow()
+            glow.shadowOffset = .zero
+            glow.shadowBlurRadius = 8
+            glow.shadowColor = blue
+            glow.set()
+            let outline = NSBezierPath(roundedRect: border.insetBy(dx: 2, dy: 2), xRadius: 10, yRadius: 10)
+            outline.lineWidth = 2.5
+            blue.setStroke()
+            outline.stroke()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        let radius: CGFloat = pressed ? 9 : 15
+        let ring = NSBezierPath(ovalIn: CGRect(x: tip.x - radius, y: tip.y - radius,
+                                                width: radius * 2, height: radius * 2))
+        blue.withAlphaComponent(pressed ? 0.4 : 0.12).setFill()
+        ring.fill()
+        blue.setStroke()
+        ring.lineWidth = 2
+        ring.stroke()
+        let arrow = NSBezierPath()
+        arrow.move(to: tip)
+        for (dx, dy): (CGFloat, CGFloat) in [(6, 23), (11, 16), (18, 24), (22, 20), (15, 12), (24, 10)] {
+            arrow.line(to: CGPoint(x: tip.x + dx, y: tip.y + dy))
+        }
+        arrow.close()
+        arrow.lineJoinStyle = .round
+        arrow.lineWidth = 3
+        NSColor.white.setStroke()
+        arrow.stroke()
+        blue.setFill()
+        arrow.fill()
+    }
 }
