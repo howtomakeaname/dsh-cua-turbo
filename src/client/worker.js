@@ -1,8 +1,6 @@
 // Loaded only in the client's isolated DSH process.
 import { continuation } from './continuation.js'
 import { createDriver, driverDispatch } from '../dsh.js'
-import { lookupScope, planLookup } from './lookup.js'
-import { transfer } from './transfer.js'
 import { evidence, failedReceipt, windowTask, withinBudget, localConsent } from './receipt.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -105,7 +103,8 @@ export function apply(ctx) {
   // it during the previous turn's cleanup or while the user is speaking.
   let prepared
   async function lookup(job, agent, text, signal) {
-    if (process.env.DSH_SKYDIVE_STANDALONE !== '1' || process.env.DSH_SKYDIVE_FAST_LOOKUP === '0') return
+    if (process.env.DSH_SKYDIVE_STANDALONE !== '1' || process.env.DSH_SKYDIVE_FAST_LOOKUP !== '1') return
+    const { lookupScope, planLookup } = await import('./lookup.js')
     const scope = lookupScope(text)
     if (!scope) return
     const timing = job.timing
@@ -131,6 +130,7 @@ export function apply(ctx) {
     ])
     signal.throwIfAborted()
     if (!plan) return
+    const { transfer } = await import('./transfer.js')
     const result = await transfer(plan, invoke, signal, {
       capabilities, ask: (question, choices) => ask(job, question, choices),
       previous, receipt: value => record(job, value),
