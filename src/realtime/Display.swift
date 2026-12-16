@@ -152,3 +152,26 @@ func permittedTarget(_ point: CGPoint) -> AXUIElement? {
     }
     return item
 }
+
+// For a hosted session report geometry only. DSH authorizes the app and
+// dispatches the click with its own approved window handle.
+func windowAt(_ point: CGPoint, _ element: AXUIElement) -> [String: String]? {
+    var pid: pid_t = 0
+    var windowRef: CFTypeRef?
+    guard AXUIElementGetPid(element, &pid) == .success,
+          AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &windowRef) == .success,
+          let ref = windowRef, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+    let window = ref as! AXUIElement
+    var position: CFTypeRef?, dimensions: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &position) == .success,
+          AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &dimensions) == .success,
+          let pos = position, let size = dimensions, CFGetTypeID(pos) == AXValueGetTypeID(),
+          CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+    var origin = CGPoint.zero, extent = CGSize.zero
+    guard AXValueGetValue(pos as! AXValue, .cgPoint, &origin),
+          AXValueGetValue(size as! AXValue, .cgSize, &extent),
+          CGRect(origin: origin, size: extent).contains(point) else { return nil }
+    return ["pid": String(pid), "left": "\(origin.x)", "top": "\(origin.y)",
+            "width": "\(extent.width)", "height": "\(extent.height)",
+            "px": "\(point.x)", "py": "\(point.y)"]
+}

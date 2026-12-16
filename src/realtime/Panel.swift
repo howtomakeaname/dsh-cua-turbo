@@ -91,6 +91,15 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             view.frame = NSRect(x: x, y: y, width: w, height: h)
             window.contentView?.addSubview(view)
         }
+        if live {
+            share.title = "共享整个屏幕（含通知）"
+            share.target = self
+            share.action = #selector(updateChoice)
+            clicks.target = self
+            clicks.action = #selector(updateChoice)
+            clicks.isEnabled = false
+            put(clicks, 234, 249, 200, 26)
+        }
         if standalone {
             window.title = "DSH-SkyDive   ·   实时语音"
             title.stringValue = "与豆包一起看屏幕"
@@ -103,7 +112,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             put(clicks, 211, 181, 220, 26)
             updateChoice()
         }
-        put(share, 20, live ? 249 : 181, standalone ? 190 : 410, 26)
+        put(share, 20, live ? 249 : 181, standalone ? 190 : (live ? 210 : 410), 26)
         put(title, 20, live ? 315 : 247, 410, 24)
         put(detail, 20, live ? 213 : 145, 410, 60)
         if live {
@@ -132,7 +141,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                 self.toggle.isEnabled = true
                 self.share.isEnabled = !self.standalone
                 self.clicks.isEnabled = true
-                self.navigation.isEnabled = true
+                self.navigation.isEnabled = self.clicks.state == .off
             }
         }
         screen.ended = { [weak self] in self?.finish() }
@@ -144,6 +153,14 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     }
 
     @objc func updateChoice() {
+        if !standalone {
+            clicks.isEnabled = share.state == .on
+            if !clicks.isEnabled { clicks.state = .off }
+            navigation.isEnabled = clicks.state == .off
+            if !navigation.isEnabled { navigation.stringValue = "" }
+            toggle.title = clicks.state == .on ? "开始跨应用点击" : "开始并允许操作"
+            return
+        }
         toggle.title = clicks.state == .on ? "开始并允许点击" : "开始语音看屏"
     }
 
@@ -159,7 +176,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             status.stringValue = "请填写以打开、查看、展开或转到开头的按钮名，或留空。"
             return
         }
-        if standalone && clicks.state == .on && !AXIsProcessTrusted() {
+        if clicks.state == .on && !AXIsProcessTrusted() {
             let option = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             _ = AXIsProcessTrustedWithOptions([option: true] as CFDictionary)
             status.stringValue = "请在辅助功能中允许此面板后再点开始，或关闭点击。"
@@ -187,7 +204,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                     self.status.stringValue = "正在连接豆包…"
                     send(["event": "start", "earlyButton": button,
                           "video": self.share.state == .on ? "display" : "window",
-                          "clicks": self.standalone && self.clicks.state == .on ? "yes" : "no"])
+                          "clicks": self.clicks.state == .on ? "yes" : "no"])
                 } catch {
                     self.screen.stop()
                     self.audio.stop()
@@ -224,7 +241,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
                     return
                 }
                 guard !self.paused, let point = event.cgEvent?.location else { return }
-                if self.standalone {
+                if self.standalone || self.clicks.state == .on {
                     if event.type != .mouseMoved && event.cgEvent?.getIntegerValueField(.eventSourceUserData) != self.clickTag {
                         self.cancelPoint()
                     }
@@ -257,7 +274,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
 
     func point(_ token: String, _ info: [String: String]) {
         func reject() { send(["event": "point", "id": token, "status": "blocked"]) }
-        guard standalone, connected, !paused, pending == nil, clicks.state == .on,
+        guard connected, !paused, pending == nil, share.state == .on, clicks.state == .on,
               let x = Int(info["x"] ?? ""), let y = Int(info["y"] ?? ""),
               let location = screen.point(x: x, y: y), let owner = permittedTarget(location) else { reject(); return }
         let top = CGDisplayBounds(CGMainDisplayID()).height
@@ -281,8 +298,16 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             self.marker = nil
             self.pending = nil
             guard !self.finished, !self.paused, self.screen.point(x: x, y: y) == location,
-                  let element = permittedTarget(location), CFEqual(owner, element),
-                  let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: location, mouseButton: .left),
+                  let element = permittedTarget(location), CFEqual(owner, element) else { reject(); return }
+            if !self.standalone {
+                guard var hit = windowAt(location, element) else { reject(); return }
+                hit["event"] = "point"
+                hit["id"] = token
+                hit["status"] = "target"
+                send(hit)
+                return
+            }
+            guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: location, mouseButton: .left),
                   let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: location, mouseButton: .left)
             else { reject(); return }
             for event in [down, up] {

@@ -170,7 +170,7 @@ test('only the panel can arm a local shortcut, and only in background mode', asy
   assert.ok(!JSON.stringify(result).includes('打开详情'))
 })
 
-test('display sharing is local to the panel and cannot grant global clicks to a DSH tool', async () => {
+test('display sharing is local to the panel and preview cannot grant clicks', async () => {
   assert.throws(() => validateRealtime({ ...target, video: 'display' }))
   const p = await panel()
   p.child.stdout.write('{"event":"start","video":"display","clicks":"no"}\n')
@@ -181,7 +181,7 @@ test('display sharing is local to the panel and cannot grant global clicks to a 
   packet(p.child, 'jpeg', '/9j/')
   packet(p.child, 'finish')
   assert.equal((await p.result).video, 'display')
-  const q = await panel()
+  const q = await panel({ ...target, mode: 'preview' })
   const denied = assert.rejects(q.result, /Invalid sharing mode/)
   q.child.stdout.write('{"event":"start","video":"display","clicks":"yes"}\n')
   await denied
@@ -253,4 +253,33 @@ test('standalone visual clicks require consent, a current frame and one explicit
     packet(child, 'finish')
     assert.equal((await result).metrics.dispatched, clicks === 'yes' ? 1 : 0)
   }
+})
+
+test('hosted screen clicks require DSH approval and one exact on-screen window', async () => {
+  const d = fixture(), signal = AbortSignal.timeout(2000)
+  const bounds = { x: -800, y: 20, width: 600, height: 420 }
+  d.windows[1].bounds = bounds
+  d.connect = async args => {
+    assert.equal(args.app, '813')
+    return { windows: d.windows, appHandle: 'app' }
+  }
+  const driver = windowDriver(d)
+  const hit = { pid: '813', left: '-800', top: '20', width: '600', height: '420', px: '-500', py: '125' }
+  const attempt = (params = hit) => driver.clickWindow(params, signal, metrics())
+  await assert.rejects(attempt({ ...hit, px: '700' }), /geometry/)
+  d.windows.push({ ...d.windows[1], windowId: 'copy' })
+  await assert.rejects(attempt(), /Ambiguous/)
+  d.windows.pop()
+  const approve = d.approve
+  d.approve = async () => false
+  await assert.rejects(attempt(), /denied/)
+  d.approve = async () => { d.windows[1].bounds = { ...bounds, x: -730 }; return true }
+  await assert.rejects(attempt(), /changed/)
+  d.windows[1].bounds = bounds
+  assert.equal(d.calls.filter(c => c.method === 'click').length, 0)
+  d.approve = approve
+  assert.equal((await attempt()).status, 'dispatched')
+  assert.equal(d.approvals.length, 1)
+  assert.deepEqual(d.calls.find(c => c.method === 'click').params,
+    { appHandle: 'app', windowId: 'main', x: 500, y: 250, relative: true })
 })

@@ -132,27 +132,30 @@ export async function realtimeSession(args, driver, signal, stats,
   const combined = AbortSignal.any([signal, local.signal])
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   let client, loop, failure, timer, encoding, capture, started = false, ready = false, finished = false
-  let images = 0, audioPackets = 0, display = false, pending, lastFrame = -Infinity
-  function click({ x, y }, signal, current) {
+  let images = 0, audioPackets = 0, display = false, crossApp = false, pending, lastFrame = -Infinity
+  async function click({ x, y }, signal, current) {
     signal.throwIfAborted()
     if (pending || performance.now() - lastFrame > 2000) throw new Error('Missing current frame')
     const id = randomUUID()
-    return new Promise(resolve => {
+    const response = await new Promise(resolve => {
       const cancel = () => {
         notify({ cancelPoint: id })
         pending.finish('interrupted')
       }
       const timeout = setTimeout(cancel, 3000)
-      pending = { id, finish(status) {
+      pending = { id, finish(status, hit) {
         clearTimeout(timeout)
         signal.removeEventListener('abort', cancel)
         pending = undefined
         if (status === 'dispatched') current.dispatched++
-        resolve({ status })
+        resolve({ status, hit })
       } }
       signal.addEventListener('abort', cancel, { once: true })
       notify({ point: id, x: String(x), y: String(y) })
     })
+    signal.throwIfAborted()
+    if (crossApp && response.hit) return driver.clickWindow(response.hit, signal, current)
+    return response
   }
   function close() {
     clearTimeout(timer)
@@ -173,7 +176,8 @@ export async function realtimeSession(args, driver, signal, stats,
   }
   async function frame() {
     if (display) {
-      if (!standalone) await driver.check(target, combined)
+      if (crossApp) await driver.checkUnlocked(combined)
+      else if (!standalone) await driver.check(target, combined)
       combined.throwIfAborted()
       encoding = setTimeout(() => fail(new Error('Display capture timed out')), 6000)
       notify({ display: 'next' })
@@ -192,10 +196,12 @@ export async function realtimeSession(args, driver, signal, stats,
   }
   async function begin({ earlyButton, video, clicks }) {
     display = video === 'display'
-    if ((standalone && (!display || earlyButton)) || (!standalone && clicks === 'yes')) {
+    crossApp = !standalone && clicks === 'yes'
+    if ((standalone && (!display || earlyButton)) ||
+        (crossApp && (!display || target.mode !== 'background' || earlyButton))) {
       throw new Error('Invalid sharing mode')
     }
-    const screen = standalone ? { enabled: clicks === 'yes', click } : undefined
+    const screen = standalone || crossApp ? { enabled: clicks === 'yes', click } : undefined
     if (earlyButton && (target.mode !== 'background' || !validNavigationButton(earlyButton))) {
       throw new Error('Choose a single navigation button or leave the early action blank')
     }
@@ -246,8 +252,11 @@ export async function realtimeSession(args, driver, signal, stats,
           lastFrame = performance.now()
         }
         schedule(510)
-      } else if (msg.event === 'point' && standalone) {
-        if (pending && pending.id === msg.id) pending.finish(msg.status === 'dispatched' ? 'dispatched' : 'blocked')
+      } else if (msg.event === 'point' && (standalone || crossApp)) {
+        if (pending && pending.id === msg.id) {
+          if (crossApp && msg.status === 'target') pending.finish('target', msg)
+          else pending.finish(standalone && msg.status === 'dispatched' ? 'dispatched' : 'blocked')
+        }
       } else if (msg.event === 'pause' || msg.event === 'resume') {
         loop.takeover(msg.event === 'pause')
       } else throw new Error('Realtime media stopped. Check the microphone and window.')

@@ -7,17 +7,22 @@ import { run } from '../run.js'
 export function windowDriver(base, readAttachment) {
   let selected
   let channel = Promise.resolve()
-  async function call(method, params, signal) {
+  async function serial(start, signal) {
     signal.throwIfAborted()
     // DSH uses a single program environment per agent. Serialize individual
     // crossings, leaving the channel free between polls and during approvals.
     const operation = channel.then(() => {
       signal.throwIfAborted()
-      return base.call(method, params, signal)
+      return start()
     })
     channel = operation.catch(() => {})
     const value = await operation
     signal.throwIfAborted()
+    return value
+  }
+  const request = (method, params, signal) => serial(() => base.call(method, params, signal), signal)
+  async function call(method, params, signal) {
+    const value = await request(method, params, signal)
     if (method === 'getState') {
       if (value.appHandle !== selected?.appHandle || value.windowId !== selected.windowId ||
           value.windows?.some(w => w.windowId === selected.windowId && w.isOnScreen === false) ||
@@ -52,6 +57,44 @@ export function windowDriver(base, readAttachment) {
       const { appHandle, windowId } = await driver.connect(target, signal, { calls: 0 })
       await call('getState', { appHandle, windowId, ...treeLimits }, signal)
       return { appHandle, windowId }
+    },
+    async checkUnlocked(signal) {
+      const caps = await request('getCapabilities', {}, signal)
+      if (caps.sessionLocked !== false) throw new Error('Desktop locked')
+    },
+    async clickWindow(hit, signal, stats) {
+      const { pid } = hit
+      const [x, y, width, height, px, py] = ['left', 'top', 'width', 'height', 'px', 'py'].map(k =>
+        typeof hit[k] === 'string' && hit[k].trim() ? Number(hit[k]) : NaN)
+      if (!/^[1-9]\d{0,9}$/.test(pid) || ![x, y, width, height, px, py].every(Number.isFinite) ||
+          !(px >= x && py >= y && px < x + width && py < y + height)) throw new Error('Invalid hit geometry')
+      // PID and bounds are supplied by the local AX hit test, never by Seed.
+      // Retain DSH's application approval and the normal point-click review.
+      const target = await serial(() => base.connect({ op: 'windows', app: pid }, signal, stats), signal)
+      const matches = w => w.isOnScreen && w.onCurrentSpace !== false && w.bounds &&
+        Object.entries({ x, y, width, height }).every(([k, v]) => Math.abs(w.bounds[k] - v) < 1)
+      const windows = target.windows.filter(matches)
+      if (windows.length !== 1 || !target.appHandle) throw new Error('Ambiguous window at click position')
+      const { windowId } = windows[0]
+      const scoped = {
+        approve: driver.approve,
+        async call(method, params, signal) {
+          const result = await request(method, params, signal)
+          if (method === 'getState' && (result.appHandle !== target.appHandle || result.windowId !== windowId ||
+              !result.windows?.some(w => w.windowId === windowId && matches(w)) ||
+              !result.snapshotId || summarize(result).secureFocus)) throw new Error('Target changed')
+          return result
+        },
+        connect(args, signal, stats) {
+          return connect({ ...args, retained: target.appHandle }, (method, params) => {
+            stats.calls++
+            return scoped.call(method, params, signal)
+          })
+        },
+      }
+      const point = (p, origin, length) => Math.min(999, Math.floor((p - origin) * 1000 / length))
+      const plan = 'click ' + point(px, x, width) + ' ' + point(py, y, height)
+      return run({ op: 'act', mode: 'background', app: pid, windowId, plan }, scoped, signal, stats)
     },
     async capture(target, signal) {
       const { appHandle, windowId } = await driver.check(target, signal)
