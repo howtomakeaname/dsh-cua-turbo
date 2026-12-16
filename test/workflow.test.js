@@ -157,7 +157,7 @@ test('a full document pair is positional, with exact selected text and a verifie
 })
 
 test('clipboard preflight recovery types a verified selection once and saves only exact text', async () => {
-  for (const scenario of ['ready', 'changed', 'timeout', 'partial', 'unsupported', 'cancel', 'ignored']) {
+  for (const scenario of ['ready', 'selected', 'changed', 'timeout', 'partial', 'unsupported', 'cancel', 'ignored']) {
     const d = fixture()
     const controller = new AbortController()
     const tree = s => '- [1] AXTextArea focused valueWritable=true = ' + JSON.stringify(s) +
@@ -183,8 +183,11 @@ test('clipboard preflight recovery types a verified selection once and saves onl
       }
       return forward(method, params, signal)
     }
-    const result = run(compile({ ...request, replacements: [['Old','New']] }), d, controller.signal)
-    if (scenario === 'ready') {
+    const args = scenario === 'selected'
+      ? { ...request, op:'act', plan:'key cmd+a\npaste-json "Title\\nNew\\nBottom"\nkey cmd+s' }
+      : compile({ ...request, replacements: [['Old','New']] })
+    const result = run(args, d, controller.signal)
+    if (scenario === 'ready' || scenario === 'selected') {
       const r = await result
       assert.equal(r.saveReadback, 'unchanged-after-shortcut')
       assert.equal(r.metrics.dispatched, 3)
@@ -198,4 +201,16 @@ test('clipboard preflight recovery types a verified selection once and saves onl
       assert.deepEqual(attempts, ['a', 'paste'])
     }
   }
+})
+
+test('ordinary paste does not change input method on a clipboard error', async () => {
+  const d = fixture()
+  const forward = d.call
+  d.call = async (method, params, signal) => {
+    if (method === 'paste') throw new Error('CLIPBOARD_UNAVAILABLE: Existing clipboard formats could not be preserved')
+    return forward(method, params, signal)
+  }
+  const plan = { op:'act', app:'Fixture', mode:'background', plan:'paste-json "new text"' }
+  await assert.rejects(run(plan, d, new AbortController().signal), /CLIPBOARD_UNAVAILABLE/)
+  assert.ok(!d.calls.some(call => call.method === 'typeText'))
 })

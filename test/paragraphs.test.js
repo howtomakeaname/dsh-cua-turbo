@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { visibleParagraphs, replaceLines } from '../src/paragraphs.js'
+import { visibleParagraphs, replaceLines, selectedDocument } from '../src/paragraphs.js'
 
 const original = 'Source 🏔\n\nDetails pending\nFooter\n'
 function editor(text,selection = text) {
@@ -21,4 +21,16 @@ test('one multiline editor preserves blank lines and final newline and requires 
     {tree:view.tree+'\n- [44] AXTextArea valueWritable=true = "Another" selection=[0,0]'}]) {
     assert.throws(()=>replaceLines(wrong,change))
   }
+})
+
+test('a manual paste fallback requires complete, stable, plain-text structure', () => {
+  const text = original.replace('pending','complete')
+  const edit = selectedDocument(editor(original),text)
+  assert.ok(edit.verify(editor(text)))
+  assert.ok(!edit.verify(editor(original)))
+  for (const value of [original, 'single', text.trim(), text + '\n', text.replace('complete','\t'), 'x'.repeat(5000)]) {
+    assert.equal(selectedDocument(editor(original),value), undefined)
+  }
+  assert.equal(selectedDocument(editor(original,original.slice(0,-1)), text), undefined)
+  assert.equal(selectedDocument({...editor(original),incomplete:true}, text), undefined)
 })

@@ -61,3 +61,12 @@ export function visibleParagraphs(frame) {
   const values = lines(frame, false)
   if (values?.length >= 2 && values.length <= 64) return values
 }
+
+// A low-level multi-line paste may also be a complete plain-text edit.
+// Never infer a whole document from an insertion point or a partial selection.
+export function selectedDocument(view, text) {
+  if (!text?.includes('\n') || text.length > 4096 || /[\x00-\x09\x0b-\x1f\x7f]/u.test(text)) return
+  const before = lines(view, true)
+  if (!before || before.length > 64 || before.join('\n') === text || before.length !== text.split('\n').length) return
+  return { text, verify: next => lines(next, false)?.join('\n') === text }
+}

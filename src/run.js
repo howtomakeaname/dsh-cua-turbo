@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isEnd, limits, parsePlan, shortcut } from './commands.js'
 import { connect } from './connection.js'
 import { describe, dialogClosed, hasListItem, locate, menuCommand, postcondition, readField, rebind } from './controls.js'
-import { replaceLines, visibleParagraphs } from './paragraphs.js'
+import { replaceLines, selectedDocument, visibleParagraphs } from './paragraphs.js'
 import { decode } from './stream.js'
 import { formGoal } from './workflow.js'
 import { evaluateTable, parseTable, validateTable } from './table.js'
@@ -357,7 +357,7 @@ export async function run(args, driver, signal, stats = metrics()) {
       const { method, params } = action.op
       const cellClick = method === 'click' && item?.role === 'TextField' &&
         /^[A-Z]{1,3}[1-9]\d{0,6}$/.test(item.name) && grid(surface.view)
-      const verify = edit?.verify ?? ((named || !steps || step.op === 'set') &&
+      let verify = edit?.verify ?? ((named || !steps || step.op === 'set') &&
         params.elementId && postcondition(step, surface.view, params.elementId))
       independent &&= !edit && !!verify
       let response, typed = false
@@ -367,14 +367,17 @@ export async function run(args, driver, signal, stats = metrics()) {
         // A clipboard preflight failure precedes the paste. Only a complete,
         // approved paragraph replacement has an independently checked selection.
         // Never retry a timeout, partial input or unknown clipboard failure.
-        if (!edit || method !== 'paste' || mode !== 'background' ||
+        if (method !== 'paste' || mode !== 'background' ||
             !target.caps.methods.includes('typeText') ||
             !/\bCLIPBOARD_UNAVAILABLE: Existing clipboard formats could not be preserved\b/.test(error?.message)) {
           throw error
         }
+        const replacement = edit ?? selectedDocument(surface.view, step.text)
+        if (!replacement) throw error
         signal.throwIfAborted()
         await surface.verifyUnchanged()
-        const retry = resolve({ op: 'type', text: edit.text }, surface.view, target, mode)
+        verify = replacement.verify
+        const retry = resolve({ op: 'type', text: replacement.text }, surface.view, target, mode)
         response = await call(retry.op.method, retry.op.params)
         typed = true
       }
