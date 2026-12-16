@@ -41,7 +41,16 @@ export function launcher() {
   }
 }
 
-export function draft(sources) {
+// Honor explicit small result counts even if a search provider ignores them.
+// This only limits presentation and never triggers a search or other action.
+export function resultCount(transcript = '') {
+  const spoken = transcript.match(/(?<![\d十百])([一二两三四五六七八九十]|10|[1-9])\s*(?:篇|条|个|份|张|本|则|家|款)/u)?.[1]
+  if (spoken) return Number(spoken) || '零一二三四五六七八九十'.indexOf(spoken.replace('两', '二'))
+  const english = /\b(one|two|three|four|five|six|seven|eight|nine|ten|10|[1-9])\s+(?:links?|articles?|sources?|results?|examples?)\b/i.exec(transcript)?.[1]
+  return english ? Number(english) || 'zero one two three four five six seven eight nine ten'.split(' ').indexOf(english.toLowerCase()) : 3
+}
+
+export function draft(sources, count = 3) {
   const entries = new Map()
   for (const { title, url } of sources) {
     if (typeof url !== 'string' || url.length > 600 || !URL.canParse(url)) continue
@@ -49,7 +58,7 @@ export function draft(sources) {
     if (link.protocol !== 'https:' || link.username || link.password || !link.hostname.includes('.')) continue
     if (!entries.has(link.href)) entries.set(link.href, String(title ?? link.hostname)
       .replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 100))
-    if (entries.size === 3) break
+    if (entries.size === count) break
   }
   return [...entries].map(([url, title]) => title + '\n' + url).join('\n\n')
 }
@@ -125,7 +134,7 @@ export function createDesktop(notify, lifetime, { start = startBackend, open = l
           app ? launch(query) : undefined, request('search', query),
         ])
         signal.throwIfAborted()
-        const links = search.status === 'fulfilled' && draft(search.value)
+        const links = search.status === 'fulfilled' && draft(search.value, resultCount(transcript))
         if (!links) {
           result = app && browser.status === 'fulfilled' ? '已请求浏览器搜索，未获取链接。' : '未获取链接，请检查 DSH 搜索服务。'
           status = 'unavailable'

@@ -116,3 +116,17 @@ test('hosted window and public search tasks keep the original DSH connection', a
   assert.deepEqual(calls.slice(2).sort(), ['launch', 'web_search'])
   stop.abort()
 })
+
+test('an explicit article count survives a tool call that only contains the topic', async () => {
+  const sources = Array.from({ length: 6 }, (_, i) => ({ title: 'title', url: 'https://example.com/' + i }))
+  const { client, ctl, updates } = fixture(async () => sources)
+  for (const [transcript, count] of [
+    ['有关极光的科普文章，帮忙找两篇吧', 2], ['请搜一下二次元资源', 3],
+    ['Please find four links for me', 4], ['帮我找 1 条关于 2026 年的新闻', 1],
+  ]) {
+    await client.run({ kind: 'search', query: 'topic', transcript }, ctl.signal, metrics())
+    const links = updates.filter(e => e.result).at(-1).result.match(/https:/g)
+    assert.equal(links.length, count)
+  }
+  ctl.abort()
+})
