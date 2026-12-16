@@ -517,3 +517,18 @@ for (const raw of [false, true]) {
     assert.doesNotMatch((await call({ op: 'observe', app: 'demo' })).tree, /Next Page/)
   })
 }
+
+for (const raw of [true,false]) {
+  test('batch shares the standard driver and preserves individual window receipts, raw='+raw, async () => {
+    const {call,d} = harness({raw})
+    const steps = [{op:'observe', app:'First'}, {op:'act', app:'Second', plan:'invoke 1', until:'Count 1'}]
+    const r = await call({op:'batch',mode:'background',steps})
+    assert.equal(r.status,'matched')
+    assert.equal(r.metrics.dispatched,1)
+    assert.equal(r.results.length,2)
+    assert.deepEqual(d.calls.filter(c=>c.method==='getApp').map(c=>c.params.selector),['First','Second'])
+    assert.match(r.results[1].tree,/Count 1/)
+    await assert.rejects(call({op:'batch',mode:'background',steps:[steps[1], {...steps[0],op:'apps'}]}))
+    assert.equal(d.calls.filter(c=>c.method==='invoke').length,1)
+  })
+}

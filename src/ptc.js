@@ -1,6 +1,7 @@
 // For DSH program presets. Always resolve bindings from the active run_code call.
 import { connect } from './connection.js'
 import { run, validate } from './run.js'
+import { prepareBatch, runBatch } from './batch.js'
 import { compile } from './workflow.js'
 import { Snapshot } from './snapshot.js'
 
@@ -39,7 +40,8 @@ export function connectFlow(getTools, plan) {
   }
   async function flow(args) {
     args = compile(args)
-    validate(args)
+    const steps = args.op === 'batch' ? prepareBatch(args) : undefined
+    if (!steps) validate(args)
     if (args.op === 'history') return { runs: structuredClone(history) }
     if (args.op === 'stop') {
       current?.abort()
@@ -49,7 +51,9 @@ export function connectFlow(getTools, plan) {
     current = new AbortController()
     try {
       const signal = AbortSignal.any([current.signal, AbortSignal.timeout(120000)])
-      const result = await run(args, driver, signal)
+      const result = steps
+        ? await runBatch(steps, (step, stats) => run(step, driver, signal, stats), signal)
+        : await run(args, driver, signal)
       history.push({ op: args.op, status: result.status ?? 'ok', ...result.metrics })
       if (history.length > 20) history.shift()
       return result

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { compile, workflowOptions } from './workflow.js'
+import { prepareBatch, runBatch } from './batch.js'
 import { grammar } from './commands.js'
 import { Snapshot } from './snapshot.js'
 import { createDriver } from './dsh.js'
@@ -20,7 +21,7 @@ const string = description => ({ type: 'string', description })
 const parameters = {
   type: 'object', required: ['op'], additionalProperties: false,
   properties: {
-    op: { type: 'string', enum: ['apply', 'task', 'act', 'observe', 'watch', 'windows', 'apps', 'status', 'history', 'stop'],
+    op: { type: 'string', enum: ['batch', 'apply', 'task', 'act', 'observe', 'watch', 'windows', 'apps', 'status', 'history', 'stop'],
       description: 'Use apply for labeled changes or task for adaptive work. observe is read-only.' },
     app: string('有进程号时将该数字原样作为字符串传入。Use the exact PID string when supplied. Otherwise use the application selector. DSH may launch after approval.'),
     windowId: string('首次 observe 只传 app，省略 windowId。Only use a windowId returned for this app, never a process ID.'),
@@ -29,6 +30,15 @@ const parameters = {
     frame: string('Prior frame for change detection or stale input rejection.'),
     mode: { type: 'string', enum: ['preview', 'guide', 'background', 'drive'],
       description: '后台操作必须显式传 background。Omission only previews. Use drive only for explicitly authorized system input.' },
+    steps: { type:'array', minItems:1, maxItems:6,
+      description:'batch only. Ordered per-window steps. Observe all relevant windows together, then batch edits when values are known. Put mode on the batch only.',
+      items:{ type:'object', additionalProperties:false, required:['op','app'], properties:{
+        op:{type:'string',enum:['observe','act','apply','watch']}, app:string('Application or PID'),
+        windowId:string('Window of this app'), query:string('Optional AX filter'), frame:string('Frame of this window'),
+        plan:string('act command lines'), until:string('Independent receipt'), timeoutMs:{type:'integer'},
+        includeMenus:{type:'boolean'}, table:tableSchema, ...Object.fromEntries(Object.entries(workflowOptions)
+          .filter(([key]) => !['items','read'].includes(key))),
+      } } },
     ...workflowOptions,
     table: tableSchema,
     plan: string('Only for act. Omit for task. ' + grammar),
@@ -44,7 +54,7 @@ const parameters = {
 
 // DSH scopes tool guidance to the tool's actual visibility. Keep existing
 // computer-use permissions and user-selected execution modes intact.
-const instructions = `用户指定进程号时，直接用 observe 和 app="进程号数字" 读取对应窗口，省略 windowId。每个进程单独定位，文档名只用于核对。无需先查询 status、apps 或 windows。
+const instructions = `用户指定进程号时，直接用 observe 和 app="进程号数字" 读取对应窗口，省略 windowId。文档名只用于核对。跨应用任务优先一次 op="batch",steps=[{"op":"observe","app":"进程号"},{"op":"observe","app":"另一进程号"}] 读取所需窗口。已知的多窗口修改可再用一个 batch，外层 mode="background"，每步一个 apply 或 act。依赖新数据时先看 results 再继续。按 stoppedAt 停下时绝不重做早先步骤。无需先查询 status、apps 或 windows。
 When using cua_flow for an authorized desktop edit, choose one workflow. The tool resolves the app and sole visible window, reads controls, checks changes and returns a fresh tree. Omit windowId unless already known. Set mode="background" for background execution. Missing mode only previews.
 • Known changes: op="apply". Use path for ordered navigation, enable/disable for lists of exact checkbox titles, fields for [title,value] pairs, submit for the final button. For an item's more-actions menu, menu is the item's name and path contains the menu command. Combine the entire edit and save. Inspect returned values.
 • 多条同类菜单操作合并成一次 apply，mode="background"。给出公共 path 和 submit。批量修改用 items=[{"menu":"旧名称","fields":[["字段","新值"]],"until":"列表里的新名称"},...]。批量查阅用 items=[{"menu":"名称"},...]，read=["字段名"]，submit="取消"。在 completed 中核对每项，避免逐个调用 act。
@@ -64,6 +74,9 @@ function repeatedTabTitle(tree) {
 }
 
 function feedback(result) {
+  if (result.results) return result.stoppedAt
+    ? 'Stopped at the indicated one-based step. Inspect results and input counts. Do not repeat previous actions.'
+    : 'Each entry in results belongs to one window. Compare all returned values to the goal. For plain-text paragraphs, combine changed complete lines in apply.replacements. Never repeat a completed save.'
   if (result.includeMenus && result.status === 'observed') {
     return '只使用当前可用的 AXMenuItem。核对命令和选区后，传 op="act", includeMenus=true, frame=本次帧, plan="invoke 编号" 和已授权的 mode。不要点击菜单坐标。每条命令后核对选区和结果。'
   }
@@ -140,6 +153,12 @@ export function apply(ctx, config = {}) {
   const guards = new WeakMap()
   const dialogs = new WeakMap()
   const renames = new WeakMap()
+  function rememberTable(agent, result) {
+    if (!result.table && !result.columns) return
+    const index = renameIndex(result.table ?? parseTable(result.paragraphs))
+    if (index) renames.set(agent, index)
+    else renames.delete(agent)
+  }
   ctx.on('agent/turn-stopping', ({ agent }) => {
     guards.delete(agent)
     dialogs.delete(agent)
@@ -182,7 +201,8 @@ export function apply(ctx, config = {}) {
       if (globalBar) validateBar(args)
       const duplex = globalBar || (realtime && operation === 'realtime')
       const panel = duplex || (voice && operation === 'voice')
-      if (!panel) validate(args)
+      const steps = operation === 'batch' && !panel ? prepareBatch(args) : undefined
+      if (!panel && !steps) validate(args)
       if (!globalBar && exec.parent && ctx.tools.get('run_code', agent)) {
         if (panel) throw new Error('Use the voice panel from the standard preset')
         const url = JSON.stringify(new URL('./ptc.js', import.meta.url).href)
@@ -215,7 +235,13 @@ export function apply(ctx, config = {}) {
         }
         driver.snapshot = snapshots.get(agent) ?? new Snapshot()
         snapshots.set(agent, driver.snapshot)
-        if (duplex) {
+        if (steps) {
+          entry.promise = runBatch(steps, async (step, part) => {
+            const result = await driver.execute(step, signal, part)
+            if (exec.toolStep && step.op === 'observe') rememberTable(agent, result)
+            return result
+          }, signal, stats)
+        } else if (duplex) {
           entry.promise = Promise.all([import('./realtime/session.js'), import('./realtime/window.js')])
             .then(async ([{ realtimeSession }, { windowDriver }]) => {
               const capture = (ref, signal) => ctx.get('attachments').readImage(ref, signal)
@@ -230,11 +256,7 @@ export function apply(ctx, config = {}) {
           : driver.execute(args, signal, stats)
         const result = await entry.promise
         status = result.status ?? 'ok'
-        if (exec.toolStep && args.op === 'observe' && (result.table || result.columns)) {
-          const index = renameIndex(result.table ?? parseTable(result.paragraphs))
-          if (index) renames.set(agent, index)
-          else renames.delete(agent)
-        }
+        if (exec.toolStep && args.op === 'observe') rememberTable(agent, result)
         if (exec.toolStep && args.op === 'act') {
           const hint = dialogHint(previous, args, result)
           if (hint?.show) return { batchExample: hint.show, ...result }

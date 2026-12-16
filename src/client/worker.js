@@ -13,7 +13,7 @@ const guidance = [
   '你是桌面操作助手，仅执行本次用户委托。使用 cua_flow 处理电脑任务，使用 web_search 查公开资料。',
   '只用 cua_flow 的控件树，省略 vision 和 screenOnly，不直接调用底层工具。对于已验证的结果直接结束。禁止反复尝试相同的失败操作。',
   '已知修改合并成一次 apply，未知多步操作优先用 task，使用 background。严格限于指定应用，不明确就询问。',
-  '跨窗口先各 observe 一次，复用返回的窗口、段落与控件。表格筛选计算用 observe.table，纯文本段落用一次 apply.replacements 修改并保存。',
+  '多窗口任务用一个 batch 和多个 observe 步骤取得各窗口的控件和段落。已知修改可合并到另一个 batch，在外层传 mode="background"。必须读取新数据时先核对 results 再继续。表格筛选计算用 observe.table，纯文本段落用一次 apply.replacements 修改并保存。',
   '应用名可能有转写偏差。定位失败时只能按用户提到的关键词用 apps 的 query 查找，目标不唯一就询问。',
   '单击一个已知的按钮只用 apply 的 submit 填按钮完整标题，省略 path。find 和 path 已经点击控件，不能再点一次。直接核对返回的窗口状态，禁止猜测 expect 文案。',
   '需要执行时，每次 act、apply、task 显式传 mode="background"。act 的 plan 是换行分隔的 invoke ID、set ID 文本、key cmd+f、type 文本等命令，不要使用 typeText。',
@@ -84,13 +84,14 @@ export function apply(ctx) {
   ctx.tools.guard(exec => {
     if (!current || exec.agent !== current.agent || current.stopped) return 'No active client task'
     if (exec.name === 'web_search') return
-    if (exec.name === 'cua_flow' && exec.arguments.op === 'act' &&
-        /^\s*set +\S+ +"[^\r\n]*"\s*$/m.test(exec.arguments.plan ?? '')) {
+    const steps = exec.arguments.op === 'batch' ? exec.arguments.steps : [exec.arguments]
+    if (exec.name === 'cua_flow' && Array.isArray(steps) && steps.some(step => step?.op === 'act' &&
+        /^\s*set +\S+ +"[^\r\n]*"\s*$/m.test(step.plan ?? ''))) {
       return 'No input sent. Plain set includes literal quotes. Use set-json ID JSON_STRING, escaping quotes only if intended in the value.'
     }
     if (exec.name === 'cua_flow' && !exec.arguments.vision && !exec.arguments.screenOnly &&
         ['preview', 'background', undefined].includes(exec.arguments.mode) &&
-        ['windows', 'apps', 'observe', 'act', 'apply', 'task', 'watch'].includes(exec.arguments.op)) return
+        ['windows', 'apps', 'observe', 'act', 'apply', 'task', 'watch', 'batch'].includes(exec.arguments.op)) return
     // These transports are nested calls made by the constrained plugin.
     // Neither transport is exposed as a model tool.
     if (driverDispatch(exec)) {
