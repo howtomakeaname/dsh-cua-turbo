@@ -228,7 +228,7 @@ export class Surface {
       if (this.target.first) {
         state = this.target.first
         delete this.target.first
-        if (state.truncated) {
+        if (state.truncated && !this.expanded) {
           this.expanded = true
           state = await retryRead(() => this.call('getState', { appHandle, windowId, ...expandedLimits, ...details }), this.signal)
         }

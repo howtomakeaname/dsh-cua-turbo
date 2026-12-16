@@ -57,6 +57,25 @@ function harness({ raw = false, planner, config } = {}) {
 }
 
 for (const raw of [false, true]) {
+  test((raw ? 'raw' : 'program') + ' remembers only the large tree limit and still rereads the exact window', async () => {
+    const { call, d } = harness({ raw })
+    const forward = d.call, limits = []
+    d.call = async (method, params, signal) => {
+      const value = await forward(method, params, signal)
+      if (method !== 'getState') return value
+      limits.push(params.maxElements)
+      return { ...value, windowId: params.windowId, truncated: true }
+    }
+    const args = { op: 'observe', app: 'Fixture', windowId: 'main' }
+    await call(args)
+    d.tree += '\nChanged'
+    const next = await call(args)
+    assert.match(next.tree, /Changed/)
+    assert.equal(next.incomplete, true)
+    await call({ ...args, windowId: 'other' })
+    assert.deepEqual(limits, [1200, 4000, 4000, 1200, 4000])
+  })
+
   test((raw ? 'raw' : 'program') + ' selector failures suggest supplied PIDs without probing other apps', async () => {
     const { call, d } = harness({ raw })
     const forward = d.call

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { compact, eligible, restore } from './single.js'
 import { report, run } from './run.js'
-import { treeLimits } from './surface.js'
+import { treeLimits, expandedLimits } from './surface.js'
 import { plannerGrammar } from './commands.js'
 import { connect } from './connection.js'
 
@@ -134,7 +134,8 @@ export function createDriver(ctx, exec, route, retained = new Map()) {
       const view = this.snapshot.take(target, args, steps)
       const prior = view && view.tree.length <= 12000 ? { tree: view.tree, meta: compact(view) } : undefined
       const url = JSON.stringify(new URL('./single.js', import.meta.url).href)
-      const request = literal({ args, retained: handle, prior, guard: this.guard })
+      const expanded = this.snapshot.needsLargeRead?.(target)
+      const request = literal({ args, retained: handle, prior, guard: this.guard, expanded })
       const code = '{const mod=await import(' + url + ').catch(()=>null);' +
         'inspect(JSON.stringify(mod ? await mod.single(' + request + ',req=>tools.cua(req)) : {unavailable:true}))}'
       const response = await program(code, 'Invoke window control and verify result', signal)
@@ -171,13 +172,16 @@ export function createDriver(ctx, exec, route, retained = new Map()) {
       } else {
         // Keep capability, selection and the first read in one PTC evaluation.
         if (!screenOnly && (op === 'observe' || op === 'watch' || (op === 'act' && !reuseMs))) {
-          request.read = mode === 'guide' ? { ...treeLimits, details: true } : treeLimits
+          const large = this.snapshot?.needsLargeRead?.({ appHandle: request.retained, windowId })
+          const limits = large ? expandedLimits : treeLimits
+          request.read = mode === 'guide' ? { ...limits, details: true } : limits
           if (includeMenus) request.read = { ...request.read, includeMenus: true }
         }
         const code = 'inspect(JSON.stringify(await (' + connect.toString() + ')(' + literal(request) +
           ',(method,params)=>tools.cua({method,params}))))'
         target = await program(code, 'Check desktop and select target', signal)
         if (target.first) {
+          target.expanded = request.read.maxElements === expandedLimits.maxElements
           stats.calls++
           stats.observeMs += target.readMs
         }

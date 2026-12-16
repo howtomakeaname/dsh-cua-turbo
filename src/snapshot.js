@@ -1,6 +1,16 @@
 // A short handoff between an observation and an explicitly linked AX invocation.
 // Single-use, agent-local, never reused for typing, pointer input, image reads or planning.
 export class Snapshot {
+  // Retain just the read size, never the contents of a large or incomplete tree.
+  rememberSize({ appHandle, windowId }) {
+    this.large = { appHandle, windowId, expires: performance.now() + 30000 }
+  }
+
+  needsLargeRead({ appHandle, windowId }) {
+    return !!this.large && this.large.appHandle === appHandle && this.large.windowId === windowId &&
+      performance.now() < this.large.expires
+  }
+
   clear() {
     clearTimeout(this.timer)
     this.value = undefined

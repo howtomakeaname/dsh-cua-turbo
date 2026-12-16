@@ -130,6 +130,7 @@ export async function run(args, driver, signal, stats = metrics()) {
   if (target.windows) return finish({ windows: target.windows, status: args.op === 'windows' ? 'listed' : 'select-window' })
   const { windowId } = target
   const surface = new Surface(call, target, signal, stats, args)
+  surface.expanded = target.first ? target.expanded : driver.snapshot?.needsLargeRead?.(target)
   let lastButton, savedText, dialog, edits
   const completed = []
   const readback = (view, prior) => {
@@ -153,6 +154,7 @@ export async function run(args, driver, signal, stats = metrics()) {
   const saveKey = text => 'save:' + createHash('sha256')
     .update(JSON.stringify([target.appHandle, windowId, text])).digest('hex')
   const result = (status, prior) => {
+    if (surface.expanded && !args.includeMenus) driver.snapshot?.rememberSize?.(target)
     const observed = readback(surface.view, prior)
     if (driver.guard && stats.dispatched && !surface.dirty && status !== 'repeat-blocked') {
       driver.guard.key = lastButton ? buttonKey(surface.view.frame, lastButton) : null

@@ -21,7 +21,7 @@ export function restore({ captured, ...rest }, tree) {
   return { ...rest, tree, elements: indexRows(tree.split('\n')), at: captured - performance.timeOrigin }
 }
 
-export async function single({ args, retained, prior, guard }, cua) {
+export async function single({ args, retained, prior, guard, expanded }, cua) {
   if (!eligible(args, retained)) throw new Error('Invalid single action')
   const stats = metrics()
   const review = new Error('Host review required')
@@ -40,6 +40,7 @@ export async function single({ args, retained, prior, guard }, cua) {
     }),
     approve() { throw review },
     snapshot: {
+      needsLargeRead: () => expanded,
       take() {
         if (!prior) return
         const view = restore(prior.meta, prior.tree)
