@@ -36,7 +36,7 @@ function fixture(task, index = 0) {
 
 test('both arms get identical task constraints, never answers or step templates', () => {
   for (const task of Object.keys(tasks))
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       const { spec, initial, after, check } = fixture(task, i)
       const apps = spec.parts.map((part, j) => ({
         name: part.task,
@@ -145,4 +145,49 @@ test('native and plugin operations stay within isolated windows across both snap
   }
   trial.row.group = 'builtin'
   assert.ok(envelope([read]))
+})
+
+test('the focus diagnostic permits only activation of a known test process, never system keys', () => {
+  const agent = {}
+  const app = { task: 'calc', windowId: 'w' }
+  const trial = {
+    agent,
+    targets: new Map([['1', app]]),
+    row: { group: 'flow', tools: [] },
+    handles: new Map([['doc', app]]),
+    states: new Map(),
+    snapshots: new Map(),
+  }
+  const activate = (appHandle) =>
+    guard({ name: 'cua', agent, arguments: { method: 'activate', params: { appHandle } } }, trial)
+  const request = (plan) =>
+    guard({ name: 'cua_flow', agent, arguments: { op: 'act', mode: 'drive', app: '1', plan } }, trial)
+  assert.ok(activate('doc'))
+  assert.ok(request('activate'))
+  trial.activate = true
+  assert.equal(activate('doc'), undefined)
+  assert.equal(request('activate'), undefined)
+  assert.ok(activate('other'))
+  assert.ok(request('activate\nkey enter'))
+  assert.ok(
+    guard(
+      {
+        name: 'cua',
+        agent,
+        arguments: { method: 'pressKey', params: { useSystemInput: true, appHandle: 'doc' } },
+      },
+      trial,
+    ),
+  )
+})
+
+test('labeled inputs clarify the source without leaking answers in the user request', () => {
+  const spec = tasks.bulletin(4, { labeled: true })
+  assert.equal(spec.parts[0].original[0], 'Service: Cobalt')
+  const apps = spec.parts.map((p, k) => ({ name: p.task, selector: String(k + 1), windowId: String(k + 5) }))
+  assert.doesNotMatch(request(spec, apps, 'flow', { activate: true }), /Cobalt|Asha|T-689/)
+  assert.equal(
+    request(spec, apps, 'flow', { activate: true }).replace('cua_flow', 'cua_run_code'),
+    request(spec, apps, 'builtin', { activate: true }),
+  )
 })

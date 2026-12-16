@@ -40,7 +40,8 @@ export function guard(exec, trial) {
           (!x.windowId || x.windowId === targets.get(x.app).windowId) &&
           !x.vision &&
           !x.screenOnly &&
-          !['drive', 'guide'].includes(x.mode) &&
+          (!['drive', 'guide'].includes(x.mode) ||
+            (trial.activate && x.op === 'act' && x.mode === 'drive' && x.plan === 'activate')) &&
           ['windows', 'observe', 'apply', 'act', 'watch', 'task'].includes(x.op),
       )
     )
@@ -61,6 +62,7 @@ export function guard(exec, trial) {
   if (method === 'getApp' && targets.has(p.selector)) return
   const app = handles.get(p.appHandle)
   if (!app || (p.windowId && p.windowId !== app.windowId)) return 'Use assigned process and window only'
+  if (trial.activate && method === 'activate') return
   if (['listWindows', 'listActions', 'show'].includes(method)) return
   // Each handle belongs to a fresh, dedicated single-document process.
   if (method === 'getState') return
@@ -72,6 +74,22 @@ export function guard(exec, trial) {
   )
     return 'Read the writable window first'
   const rowText = state.tree.split('\n').find((r) => r.includes('[' + p.elementId + '] AX')) ?? ''
+  if (
+    trial.activate &&
+    method === 'performAction' &&
+    ['AXRaise', 'Raise'].includes(p.action) &&
+    p.snapshotId &&
+    /\] AXWindow\b/.test(rowText)
+  )
+    return
+  if (
+    app.task === 'web' &&
+    method === 'setValue' &&
+    p.snapshotId &&
+    /\] AXCheckBox\b[^"]*"(Screen|Captions|Catering)"/.test(rowText) &&
+    [0, 1, '0', '1', true, false].includes(p.value)
+  )
+    return
   if (method === 'pressKey' && state.focusedWindowId === app.windowId) {
     const mods = (p.modifiers ?? []).join(','),
       key = p.key.toLowerCase()
@@ -137,6 +155,8 @@ export function apply(ctx) {
   assert.equal(realpathSync(process.cwd()), join(work, 'empty'))
   const route = ctx.agentDefaultModel.currentSelection()
   assert.equal(route.provider, 'deepseek-official')
+  const activate = process.env.FLOW_ACTIVATE === '1'
+  const labeled = process.env.FLOW_LABELED === '1'
   const repetitions = Number(process.env.FLOW_TRIALS ?? 2)
   const offset = Number(process.env.FLOW_VARIANT_OFFSET ?? 0)
   const selected = process.env.FLOW_ONLY?.split(',') ?? ['bulletin', 'booking', 'freight']
@@ -148,7 +168,7 @@ export function apply(ctx) {
       Number.isInteger(offset) &&
       offset >= 0 &&
       repetitions > 0 &&
-      offset + repetitions <= 4,
+      offset + repetitions <= 6,
   )
   let current, observer
   const targets = new Map()
@@ -173,10 +193,12 @@ export function apply(ctx) {
         [...targets.values()].some(
           (app) => app.name === subject || (app.task === 'text' && subject === '文本编辑'),
         )
+      const review = q?.id?.startsWith('cua-flow-') && targets.has(subject) ? JSON.parse(q.detail) : null
       if (
         req.questions.length === 1 &&
         (authorized ||
-          (q.id.startsWith('cua-flow-') && targets.has(subject) && JSON.parse(q.detail).mode === 'background'))
+          review?.mode === 'background' ||
+          (activate && review?.mode === 'drive' && review.step?.op === 'activate'))
       ) {
         return { answers: [{ id: q.id, selected: [q.intent.approve] }] }
       }
@@ -209,7 +231,8 @@ export function apply(ctx) {
         }
     }
     if (inputs.has(method) && r.value?.dispatched === true) {
-      row.firstReceiptMs ??= Math.round(performance.now() - current.start)
+      row.lastReceiptMs = Math.round(performance.now() - current.start)
+      row.firstReceiptMs ??= row.lastReceiptMs
       const app = handles.get(p.appHandle)
       const line =
         (p.snapshotId ? current.snapshots.get(p.snapshotId) : states.get(p.appHandle))?.tree
@@ -222,6 +245,7 @@ export function apply(ctx) {
             uniqueSaveControl(line, states.get(p.appHandle).tree)))
       ) {
         row.saves[app.index]++
+        row.lastSaveMs = row.lastReceiptMs
       }
     }
   })
@@ -272,7 +296,7 @@ export function apply(ctx) {
   }
   async function trial(task, pair, group) {
     const dir = mkdtempSync(join(work, 'trial-'))
-    const spec = tasks[task](pair - 1 + offset)
+    const spec = tasks[task](pair - 1 + offset, { labeled })
     const session = () => ({ sessionId: randomUUID(), meta: { cwd: process.cwd() } })
     const probe = await ctx.agents.create(session())
     observer = probe.agent
@@ -320,7 +344,7 @@ export function apply(ctx) {
         saves: apps.map(() => 0),
         requiredSaves: apps.filter((a) => documents.has(a.task)).length,
       }
-      const text = request(spec, apps, group)
+      const text = request(spec, apps, group, { activate })
       const message = {
         role: 'user',
         id: randomUUID(),
@@ -348,6 +372,7 @@ export function apply(ctx) {
       timer = setTimeout(() => agent.cancel({ kind: 'hook', reason: 'trial timeout' }), limits.timeout)
       current = {
         agent,
+        activate,
         targets,
         handles: new Map(),
         states: new Map(),
@@ -388,6 +413,8 @@ export function apply(ctx) {
         JSON.stringify({
           ...route,
           suite: 'cross-app',
+          activate,
+          labeled,
           tasks: selected,
           repetitions,
           groups,

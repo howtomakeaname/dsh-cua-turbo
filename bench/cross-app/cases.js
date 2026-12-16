@@ -42,15 +42,15 @@ function freight(i) {
   }
 }
 
-function bulletin(i) {
-  const name = ['Quartz', 'Pine', 'Maple', 'Topaz'][i]
+function bulletin(i, { labeled = false } = {}) {
+  const name = ['Quartz', 'Pine', 'Maple', 'Topaz', 'Cobalt', 'Willow'][i]
   const sensitive = 'T-' + (613 + i * 19)
-  const owner = ['Rina', 'June', 'Jules', 'Chen'][i]
-  const hour = [23, 21, 22, 20][i]
+  const owner = ['Rina', 'June', 'Jules', 'Chen', 'Asha', 'Ravi'][i]
+  const hour = [23, 21, 22, 20, 19, 18][i]
   const next = String(hour - 16).padStart(2, '0') + ':30'
   const day = 12 + i
   const updates = text('Corrections', [
-    'Bulletin ' + name,
+    (labeled ? 'Service: ' : 'Bulletin ') + name,
     'Revision 3 supersedes revision 2.',
     'Rev 2: Region West, UTC May ' + day + ' at 08:30, 120 minutes, status OPEN.',
     'Rev 3: Region East, UTC May ' + day + ' at ' + hour + ':30, ' + (35 + i * 5) + ' minutes, status FIXED.',
@@ -80,8 +80,8 @@ function bulletin(i) {
 function booking(i) {
   const party = 6 + i,
     ref = 'EX-' + (437 + i * 17),
-    room = ['Elm', 'Oak', 'Fir', 'Ash'][i]
-  const host = ['Ava', 'Iris', 'Leo', 'Bo'][i],
+    room = ['Elm', 'Oak', 'Fir', 'Ash', 'Moss', 'Cove'][i]
+  const host = ['Ava', 'Iris', 'Leo', 'Bo', 'Nia', 'Clare'][i],
     code = 'R' + String(8311 + i * 75)
   const note = text('Intake', [
     'Workshop ' + ref,
@@ -129,7 +129,7 @@ ${['Screen', 'Captions', 'Catering'].map((k) => '<label><input type="checkbox" a
 
 export const tasks = { freight, bulletin, booking }
 
-export function request(spec, apps, group) {
+export function request(spec, apps, group, { activate = false } = {}) {
   const names = spec.parts.map(
     (p, j) =>
       p.documentName +
@@ -145,7 +145,9 @@ export function request(spec, apps, group) {
   return (
     '使用 ' +
     (group === 'flow' ? 'cua_flow' : 'cua_run_code') +
-    '，仅在以下临时窗口后台操作：' +
+    (activate
+      ? '，只操作以下临时窗口。允许按需激活这些测试应用，所有按键、粘贴和点击仍用后台接口。'
+      : '，仅在以下临时窗口后台操作：') +
     names.join('、') +
     '。' +
     spec.goal +
