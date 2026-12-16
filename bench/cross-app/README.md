@@ -1,5 +1,7 @@
 # 跨应用任务的速度与正确性
 
+[查看分轮结果与失败记录](results.md)
+
 使用本机 DeepSeek Harness 自带的原生电脑操作插件和真实 macOS 应用。每对任务从相同的合成材料开始。模型分别使用 `cua_run_code` 和 `cua_flow`，两组共用 DSH 的 macOS 驱动。任务生成器、窗口限制和评分器都在测试进程中。不会向模型提供答案、代码模板或控件编号。
 
 | 任务 | 操作 | 独立验收 |
@@ -22,6 +24,10 @@ node bench/cross-app/report.js < .local/paired.log > .local/paired.json
 FLOW_ACTIVATE=1 FLOW_LABELED=1 FLOW_VARIANT_OFFSET=4 FLOW_TRIALS=1 npm run bench:cross-app > .local/diagnostic.log 2>&1
 node bench/cross-app/report.js < .local/diagnostic.log > .local/diagnostic.json
 ```
+
+要复现第 6 套数据的相反先后顺序，可用 `FLOW_ACTIVATE=1 FLOW_LABELED=1 FLOW_VARIANT_OFFSET=5 FLOW_GROUPS=flow,builtin FLOW_TRIALS=1 npm run bench:cross-app`。
+
+单独运行 `npm run check:clipboard` 会跳过在线模型，在驱动收到粘贴前模拟剪贴板预检失败。默认在后台用一个批次更新两份文稿。使用 `FLOW_ACTIVATE=1 npm run check:clipboard` 可逐个激活临时窗口后再执行同样的两次更新。分别测试 `apply.replacements` 和全选后多行粘贴。脚本检查真实 Writer 文件中的 9 项内容、原文和保存次数。成功时输出 CHECK，不纳入在线任务成功率。纯后台模式可能出现驱动已派发而文字未变化的情况，该检查会失败。
 
 默认两轮，按任务和轮次交替先后顺序。`FLOW_ONLY` 可以逗号分隔任务名。数据偏移加轮数最多为 6。默认预先激活表格并记录首次读取时的焦点。模型只使用后台操作。诊断轮允许模型单独激活指定进程，仍然禁止系统键鼠。`FLOW_LABELED` 将原稿标题中的服务名改为明确标注的字段。两项开关可以分别设置，改变了测试条件的结果应单列。
 
