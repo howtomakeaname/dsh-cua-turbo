@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, readFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -52,6 +52,8 @@ test('bridge refuses arbitrary network destinations, URL credentials and missing
 })
 
 test('a bridge can hear, see, request desktop actions, receive receipts and handle takeover without cloud state', async () => {
+  const docs = await readFile(new URL('../docs/realtime-bridge.md', import.meta.url), 'utf8')
+  const [handshake, incoming, receipt] = [...docs.matchAll(/^```json\n([\s\S]*?)\n```$/gm)].map(m => JSON.parse(m[1]))
   const provider = await resolveProvider(bridge)
   assert.equal(provider.lookup, undefined)
   const sent = [], ui = [], errors = [], driver = fixture()
@@ -82,8 +84,9 @@ test('a bridge can hear, see, request desktop actions, receive receipts and hand
     onEvent: loop.receive, onFailure: fail }, LocalSocket)
   socket.dispatchEvent(new Event('open'))
   assert.equal(sent[0].session.model, 'local/test')
-  assert.equal(sent[0].media.inputHz, 16000)
-  assert.equal(sent[0].version, 1)
+  assert.equal(sent[0].type, handshake.type)
+  assert.deepEqual(sent[0].media, handshake.media)
+  assert.equal(sent[0].version, handshake.version)
   const request = { items: [{ name: 'apply_1', call_id: 'job', arguments: '{"button":"Increment"}' }] }
   socket.receive('tools.call', request)
   socket.receive('session.created')
@@ -91,7 +94,12 @@ test('a bridge can hear, see, request desktop actions, receive receipts and hand
   assert.ok(client.image('/9j/'))
   assert.deepEqual(sent.slice(1).map(e => e.type), ['input.audio', 'input.image'])
   socket.receive('speech.started')
-  socket.receive('speech.completed', { transcript: '点击 Increment' })
+  socket.receive('speech.completed', { transcript: '查看窗口并点击 Increment' })
+  socket.receive(incoming.type, incoming)
+  await loop.settle()
+  assert.equal(sent.at(-1).type, receipt.type)
+  assert.equal(sent.at(-1).items[0].id, receipt.items[0].id)
+  assert.equal(sent.at(-1).items[0].result.status, receipt.items[0].result.status)
   socket.receive('tools.call', request)
   await loop.settle()
   assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 1)

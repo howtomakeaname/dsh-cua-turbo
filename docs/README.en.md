@@ -1,3 +1,10 @@
+> [!WARNING]
+> **`feat/realtime` is under development and currently unusable.**
+>
+> This branch explores full-duplex voice, screen sharing and computer control. The model can miss tool calls, take unintended actions or report success without completing a task. Keep it away from real work.
+>
+> Use [main](https://github.com/howtomakeaname/dsh-skydive/tree/main) for the released plugin. The installation commands and performance figures below cover that release. SeedRealtime is one [example adapter](voice.md#seedrealtime).
+
 <h1 align="center">
   <img src="assets/wordmark.svg" width="320" alt="DSH-SkyDive">
 </h1>

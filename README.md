@@ -1,3 +1,10 @@
+> [!WARNING]
+> **`feat/realtime` 仍在开发中，目前不可使用。**
+>
+> 这个分支在尝试用全双工模型边听、边看屏幕、边操作电脑。模型可能漏调工具、误操作或口头报告尚未完成的任务。请勿用于真实工作。
+>
+> 日常使用请看 [main 分支](https://github.com/howtomakeaname/dsh-skydive/tree/main)。下方安装命令和性能数据针对已发布的插件。实验设计见[全双工语音](docs/voice.md#全双工语音)，SeedRealtime 只是一个接入示例。
+
 <h1 align="center">
   <img src="docs/assets/wordmark.svg" width="320" alt="DSH-SkyDive">
 </h1>
@@ -22,7 +29,7 @@
 
 SkyDive 可以在**一次工具调用**里完成动画中的操作，从打开书签菜单、修改名称，到保存并核对结果。需要分步判断时，模型还在规划下一步，插件就能执行已经校验的指令。
 
-## 安装
+## 安装已发布版本
 
 在 DSH Desktop 的「插件」页，点「添加插件」旁的箭头，选择「安装第三方插件」。输入 `dsh-skydive`，安装并启用。
 
@@ -53,7 +60,6 @@ dsh plugin --profile web add dsh-skydive
 - **批量核对**　打开书签管理器，逐条核对这六个项目的网址。只列出与清单不符的项，不要修改。
 - **跨窗口对账**　按订单号核对两份报表，把缺失记录和金额差异写进已打开的交接单，保留原始报表。
 - **语音下达任务**　在 macOS 26 上启用[本地语音面板](docs/voice.md)，说出任务，确认转写后提交给 DSH。
-- **边看边说**　当前源码分支可试用 [SeedRealtime](docs/voice.md#seedrealtime)。在启用实时功能的 DSH 中说「打开 SkyDive 悬浮窗」，从屏幕顶部发起语音操作、查看任务结果或接管。独立试用可运行 `npm run realtime`。需单独开通豆包实时音视频服务。
 
 ## 快在哪里
 

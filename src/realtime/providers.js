@@ -20,6 +20,10 @@ export async function resolveProvider(env = process.env, home = homedir()) {
     if (raw === undefined) return
     try { config = JSON.parse(raw) } catch { throw new Error('Invalid realtime settings JSON') }
   }
+  return createProvider(config, env, home)
+}
+
+export function createProvider(config, env, home) {
   const create = providers.get(config?.provider)
   if (!create) throw new Error('Choose a registered realtime provider')
   if (Object.keys(config).some(k => !['provider', 'endpoint', 'model'].includes(k)) ||

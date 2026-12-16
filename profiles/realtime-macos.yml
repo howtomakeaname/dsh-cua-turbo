@@ -1,4 +1,4 @@
-# Opt in to the separate SeedRealtime panel. Credentials stay outside the profile.
+# Opt in to the experimental voice panel. Credentials stay outside the profile.
 - id: cua-flow
   config:
     realtime: true

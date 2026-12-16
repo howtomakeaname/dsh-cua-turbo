@@ -4,6 +4,7 @@ import test from 'node:test'
 import { prepareBatch } from '../src/batch.js'
 import { command } from '../src/commands.js'
 import { validate } from '../src/run.js'
+import { createProvider } from '../src/realtime/providers.js'
 import { validateRealtime } from '../src/realtime/session.js'
 import { validateVoice } from '../src/voice/session.js'
 import { compile } from '../src/workflow.js'
@@ -122,6 +123,14 @@ test('multiline examples and individual command samples match the public grammar
   for (const path of docs) {
     for (const [, body] of read(path).matchAll(/^```json\n([\s\S]*?)\n```$/gm)) {
       const args = JSON.parse(body)
+      if (path === 'docs/voice.md' && args.provider) {
+        assert.equal(createProvider(args).id, args.provider)
+        continue
+      }
+      if (path === 'docs/realtime-bridge.md') {
+        assert.ok(['session.create', 'tools.call', 'tools.result'].includes(args.type))
+        continue
+      }
       assert.doesNotThrow(() => {
         if (args.op === 'voice') validateVoice(args)
         else if (args.op === 'realtime') validateRealtime(args)

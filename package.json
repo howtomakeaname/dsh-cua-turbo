@@ -56,7 +56,8 @@
     "docs/usage.md",
     "docs/reference.md",
     "docs/configuration.md",
-    "docs/voice.md"
+    "docs/voice.md",
+    "docs/realtime-bridge.md"
   ],
   "dsh": {
     "bundle": {
