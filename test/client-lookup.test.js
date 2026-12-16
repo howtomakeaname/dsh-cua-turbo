@@ -16,6 +16,8 @@ test('lookup binds applications and IDs from user speech only', () => {
   assert.equal(lookupScope('把 Safari 和 Chrome 的标题填入飞书搜索框'), undefined)
   assert.equal(lookupScope('把 Chrome 窗口 12 的标题填入飞书搜索框'), undefined)
   assert.equal(plan(goal, '["literal","第九节",false,"",""]'), undefined)
+  assert.equal(plan(goal, '["page","",false,"",""]'), undefined)
+  assert.equal(plan(goal.replace('填入', '不要填入')), undefined)
   for (const bad of [read + ' go', '["open","9",false,"",""]', '["section","9",false,"other",""]',
     '["section","9",true,"",""]', '["section","9.2",false,"",""]', '["section","9",false,"","","456"]']) {
     assert.equal(plan(goal, bad), undefined, bad)
@@ -24,6 +26,8 @@ test('lookup binds applications and IDs from user speech only', () => {
   assert.equal(plan(goal.replace('九', '二十一'), read.replace('"9"', '"21"')).key, '21')
   assert.equal(plan(goal.replace('九', '9.1'), read.replace('"9"', '"9.1"')).key, '9.1')
   assert.equal(plan(goal + '，点击章节', read.replace('false', 'true')).navigate, true)
+  assert.equal(plan(goal + '，替换搜索框中的旧查询词').replace, true)
+  assert.equal(plan(goal + '，不要替换搜索框中的旧查询词'), undefined)
 })
 
 test('page and literal routes cannot invent query terms', () => {
