@@ -1,6 +1,7 @@
 // A top-level DSH tool invocation owns the panel. Keep window authorization,
 // input dispatch and OS feedback on the same DSH connection as the host.
 import { continuation } from './continuation.js'
+import { evidence, windowTask } from './receipt.js'
 import { randomUUID } from 'node:crypto'
 import { metrics } from '../run.js'
 import { createDesktop, launcher } from './controller.js'
@@ -13,10 +14,10 @@ export function hostedClient(ctx, exec, base, { launch = launcher(), start = sta
       async run(kind, text, signal, approve, progress) {
         if (kind === 'continuation') return continuation(ctx, exec.agent, text, signal)
         if (kind === 'window') {
-          const stats = metrics()
-          const result = await base.execute({ op: 'task', app: text.app, goal: text.goal,
-            mode: 'background' }, signal, stats)
-          return text.app + ' · ' + result.status + ' · 已派发 ' + stats.dispatched + ' 次输入'
+          const receipts = evidence()
+          const result = await windowTask(text, args => base.execute(args, signal, metrics()), approve, signal)
+          receipts.add(result)
+          return { summary: receipts.summary }
         }
         if (kind === 'search' && ctx.tools.get('web_search', exec.agent) && !exec.toolStep) {
           const { results } = await ctx.tools.execute({ agent: exec.agent, signal, calls: [{

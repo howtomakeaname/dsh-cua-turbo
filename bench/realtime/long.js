@@ -28,7 +28,7 @@ async function trial(name, i) {
   const root = mkdtempSync('/private/tmp/speech-office-')
   const startFile = join(root, 'voice.aiff'), pcm = join(root, 'voice.pcm')
   const apps = {}, ctl = new AbortController(), events = []
-  let sock, proc, ready = false, start = Date.now(), done, desk, live, error
+  let latestAnswer, sock, proc, ready = false, start = Date.now(), done, desk, live, error
   const mark = (event, details = {}) => events.push({ time: Date.now(), event, ...details })
   const fail = e => { error = e; ctl.abort(e) }
   const state = () => Object.fromEntries(Object.entries(apps).map(([k, app]) => [k, readItems(app, spec[k])]))
@@ -71,7 +71,13 @@ async function trial(name, i) {
       } }
     }
     desk = createDesktop(e => {
-      if (e.approval) {
+      if (e.approval && e.choices) {
+        const windows = JSON.parse(e.choices)
+        const matches = windows.filter(w => w.startsWith(spec.destination.documentName + '.odt  ·'))
+        const index = matches.length === 1 ? windows.indexOf(matches[0]) : -1
+        mark('window-choice', { count: windows.length, chosen: index >= 0 })
+        desk.handle({ event: 'approval', id: e.approval, allow: index >= 0 ? 'yes' : 'no', choice: String(index) })
+      } else if (e.approval) {
         const subject = e.detail.split('\n')[0]
         const allowed = (targets.includes(subject) || subject === 'LibreOffice') && !Object.values(apps).some(a => !existsSync(a.profile))
         mark('approval', { allowed })
@@ -82,13 +88,14 @@ async function trial(name, i) {
     }, ctl.signal, { start: startWorker, open: async () => { throw new Error('No app launch allowed') } })
     const screen = { enabled: true, earlyOpen: true, task: desk.run, follow: desk.follow,
       click: async () => ({ status: 'blocked' }) }
-    live = conversation({ screen, signal: ctl.signal, stats: metrics(), fail, notify() {},
+    live = conversation({ screen, signal: ctl.signal, stats: metrics(), fail, notify(e) { if (e.answer) latestAnswer = e.answer },
       send: event => {
         if (event.items) mark('ack', { statuses: event.items.map(item => JSON.parse(item.content[0].text).status) })
         sock.send(event)
       } })
     sock = connectSeed({ key, signal: ctl.signal, initial: live.initial, onFailure: fail, onEvent(e) {
       if (e.type === 'session.created') ready = true
+      if (e.type === 'response.done' || e.type === 'response.canceled') mark(e.type)
       if (e.type.endsWith('transcription.completed')) mark('asr', { text: e.transcript ?? e.text })
       if (e.type.endsWith('arguments.done')) mark('seed', { tools: [e.items].flat().map(item => ({
         name: item.function?.name ?? item.name, args: item.function?.arguments ?? item.arguments })) })
@@ -118,7 +125,7 @@ async function trial(name, i) {
     events.sort((a,b) => a.time - b.time)
     for (const event of events) event.time -= start
     console.log(JSON.stringify({ name, i, speech: Math.round(audio.length / 32), events, frames: index + 1,
-      turns: live.turns.map(t => [t.source, t.name, t.status]), error: error?.message, final: final.destination,
+      latestAnswer, turns: live.turns.map(t => [t.source, t.name, t.status]), error: error?.message, final: final.destination,
       ...grade(spec, before, final) }))
   } finally {
     ctl.abort()

@@ -1,0 +1,74 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { evidence, outcome, windowTask } from '../src/client/receipt.js'
+import { createDesktop } from '../src/client/controller.js'
+import { metrics } from '../src/run.js'
+
+const request = { app: 'Writer', goal: 'Edit the report and verify it' }
+const window = { title: 'Report.odt', windowId: 'w2', isOnScreen: true }
+const first = {
+  status: 'select-window', metrics: { dispatched: 0 },
+  windows: [{ title: 'Popup', windowId: 'w1', isOnScreen: true }, { ...window, isOnScreen: false }, window],
+}
+
+test('only a current selection with zero prior inputs can restart the task', async () => {
+  const calls = []
+  const result = await windowTask(request, async args => {
+    calls.push(args)
+    if (calls.length === 1) return first
+    if (args.op === 'windows') return { windows: [window] }
+    return { status: 'matched' }
+  }, async (_, titles) => {
+    assert.deepEqual(titles, ['Popup  ·  #w1', 'Report.odt  ·  #w2'])
+    return 1
+  }, new AbortController().signal)
+  assert.equal(result.status, 'matched')
+  assert.deepEqual(calls, [
+    { ...request, op: 'task', mode: 'background' },
+    { app: request.app, op: 'windows' },
+    { ...request, op: 'task', mode: 'background', windowId: 'w2' },
+  ])
+})
+
+test('cancellation, a changed title or missing acknowledgement never authorizes replay', async () => {
+  for (const [metrics, choice] of [[{ dispatched: 1 }, 1], [undefined, 1], [first.metrics, false],
+    [first.metrics, true], [first.metrics, 2], [first.metrics, 1]]) {
+    let tasks = 0
+    const result = await windowTask(request, async args => {
+      if (args.op === 'windows') return { windows: [{ ...window, title: 'Other file' }] }
+      tasks++
+      return { ...first, metrics }
+    }, async () => choice, new AbortController().signal)
+    assert.equal(tasks, 1)
+    assert.equal(result.status, 'select-window')
+  }
+})
+
+test('no prose or successful observation can stand in for dispatched input', async () => {
+  const receipt = evidence()
+  const events = []
+  const ctl = new AbortController()
+  const client = createDesktop(e => events.push(e), ctl.signal, {
+    start: async () => ({ run: async () => ({ summary: receipt.summary, answer: '已完成' }) }),
+    open: async () => assert.fail('unexpected launch'),
+  })
+  async function check(status, count) {
+    const stats = metrics()
+    const output = await client.run({ kind: 'task', transcript: 'edit' }, ctl.signal, stats)
+    assert.equal(output.status, status)
+    assert.equal(stats.dispatched, count)
+    assert.ok(!output.tree.includes('已完成'))
+  }
+  await check('no-call', 0)
+  receipt.add(first)
+  await check('select-window', 0)
+  receipt.add({ status: 'observed', metrics: { reads: 2, dispatched: 0 } })
+  await check('observed', 0)
+  receipt.add({ status: 'dispatched', metrics: { dispatched: 3 } })
+  await check('dispatched', 3)
+  receipt.add(undefined, true)
+  receipt.add({ status: 'observed' })
+  await check('unverified', 3)
+  assert.equal(outcome(receipt.summary), 'unverified')
+  ctl.abort()
+})

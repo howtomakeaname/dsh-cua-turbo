@@ -331,15 +331,22 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         guard let id = info["approval"], let detail = info["detail"], approval == nil else { return }
         details(true)
         let alert = NSAlert()
-        alert.messageText = "允许本次电脑操作？"
+        let choices = info["choices"].flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+        let selector = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 325, height: 30))
+        if let choices {
+            selector.addItems(withTitles: choices)
+            alert.accessoryView = selector
+        }
+        alert.messageText = choices == nil ? "允许本次电脑操作？" : "选择目标窗口"
         alert.informativeText = detail
-        alert.addButton(withTitle: "拒绝")
-        alert.addButton(withTitle: "允许一次")
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: choices == nil ? "允许一次" : "选择")
         approval = (id, alert.window)
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self, self.approval?.id == id, !self.finished else { return }
             self.approval = nil
-            send(["event": "approval", "id": id, "allow": response == .alertSecondButtonReturn ? "yes" : "no"])
+            send(["event": "approval", "id": id, "allow": response == .alertSecondButtonReturn ? "yes" : "no",
+                  "choice": String(selector.indexOfSelectedItem)])
         }
     }
 

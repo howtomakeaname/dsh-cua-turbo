@@ -58,14 +58,14 @@ test('voice takeover revokes approval and prevents stale results from replacing 
 
 test('typing uses the same worker and requires no voice session', async () => {
   const { client, updates, ctl } = fixture(async (_, text, signal, approve) => {
-    return await approve(text) ? 'result' : 'no'
+    return { answer: await approve(text) ? 'result' : 'no' }
   })
   client.handle({ event: 'task', text: '整理表格' })
   await tick()
   const id = updates.find(e => e.approval).approval
   assert.ok(client.handle({ event: 'approval', id, allow: 'yes' }))
   await tick()
-  assert.ok(updates.some(e => e.result === 'result'))
+  assert.ok(updates.some(e => e.result?.endsWith('result') && e.task === 'DSH 没有调用电脑工具'))
   ctl.abort()
 })
 
@@ -102,14 +102,14 @@ test('hosted window and public search tasks keep the original DSH connection', a
     },
   } }
   const base = {
-    async execute(args) { calls.push(args); return { status: 'matched' } },
+    async execute(args) { calls.push(args); return { status: 'matched', metrics: { dispatched: 2 } } },
     async connect(args) { calls.push(args); return { appHandle: '1', windows: [] } },
   }
   const client = hostedClient(ctx, { agent }, base, {
     start: () => assert.fail('unexpected extra worker'), launch: async () => calls.push('launch'),
   })(() => {}, stop.signal)
   const submit = args => client.run(args, stop.signal, metrics())
-  assert.equal((await submit({ kind: 'window', app: 'Example', transcript: '填入时间' })).status, 'reported')
+  assert.equal((await submit({ kind: 'window', app: 'Example', transcript: '填入时间' })).status, 'matched')
   assert.equal((await submit({ kind: 'search', query: 'weather', app: 'Safari' })).status, 'prepared')
   assert.deepEqual(calls[0], { op: 'task', app: 'Example', goal: '填入时间', mode: 'background' })
   assert.deepEqual(calls[1], { op: 'windows', app: 'Safari' })

@@ -1,5 +1,6 @@
 // Loaded only in the client's isolated DSH process.
 import { continuation } from './continuation.js'
+import { evidence, windowTask } from './receipt.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
@@ -16,21 +17,31 @@ const guidance = [
 
 export function apply(ctx) {
   let current
+  async function ask(job, question, choices) {
+    if (job.stopped || job.ask) return false
+    const token = randomUUID()
+    try {
+      return await new Promise(resolve => {
+        job.ask = { token, resolve, choices }
+        emit({ id: job.id, token, question, choices })
+      })
+    } finally { job.ask = null }
+  }
   ctx.on('user-questions/request', async (req, next) => {
     const job = current
     if (!job || req.agent !== job.agent) return next()
     const [q] = req.questions
     if (job.ask || req.questions.length !== 1 || q.intent?.kind !== 'approval' ||
         !(q.id === 'cua-app-access' || q.id.startsWith('cua-flow-'))) throw new Error('Unexpected question')
-    const token = randomUUID()
-    const allowed = await new Promise(resolve => {
-      job.ask = { token, resolve }
-      emit({ id: job.id, token, question: [q.intent.subject?.name, q.question, q.detail].filter(Boolean).join('\n') })
-    })
-    job.ask = null
+    const allowed = await ask(job, [q.intent.subject?.name, q.question, q.detail].filter(Boolean).join('\n'))
     if (!allowed) job.stop()
     return { answers: [{ id: q.id, selected: [allowed ? q.intent.approve : q.intent.reject] }] }
   }, { global: true })
+  ctx.on('tools/result', (exec, result) => {
+    if (current?.agent && current.agent === exec.agent && current.kind === 'task' && exec.name === 'cua_flow') {
+      current.receipts.add(result.value, result.isError)
+    }
+  })
   ctx.on('session/event', (session, event) => {
     const job = current
     if (!job?.agent || job.agent.session !== session) return
@@ -66,7 +77,7 @@ export function apply(ctx) {
   }
   async function execute({ id, kind, text }) {
     const controller = new AbortController()
-    const job = current = { id, calls: 0, stop() {
+    const job = current = { id, kind, calls: 0, receipts: evidence(), stop() {
       if (job.stopped) return
       job.stopped = true
       job.ask?.resolve(false)
@@ -94,20 +105,20 @@ export function apply(ctx) {
       } else if (kind === 'window') {
         // Skip an outer planning turn when the voice model already knows
         // the application. DSH still approves and verifies the target.
-        const { results } = await ctx.tools.execute({ agent, signal, calls: [{ type: 'tool-call',
-          id: randomUUID(), name: 'cua_flow', arguments: JSON.stringify({
-            op: 'task', app: text.app, goal: text.goal, mode: 'background',
-          }) }] })
-        const result = results[0]?.result
-        if (!result?.value?.status || result.isError) throw new Error('Window task failed')
-        const receipt = result.value
-        value = text.app + ' · ' + receipt.status + ' · 已派发 ' + (receipt.metrics?.dispatched ?? 0) + ' 次输入'
+        const receipt = await windowTask(text, async args => {
+          const { results } = await ctx.tools.execute({ agent, signal, calls: [{ type: 'tool-call',
+            id: randomUUID(), name: 'cua_flow', arguments: JSON.stringify(args) }] })
+          const result = results[0]?.result
+          if (!result?.value?.status || result.isError) throw new Error('Window task failed')
+          return result.value
+        }, (question, choices) => ask(job, question, choices), signal)
+        job.receipts.add(receipt)
+        value = { summary: job.receipts.summary }
       } else {
         agent.followup({ role: 'user', id: randomUUID(), source: { kind: 'user' },
           content: [{ type: 'text', text: guidance + '\n用户委托\n' + text }] })
         await agent.whenIdle()
-        if (!job.answer) throw new Error('No response')
-        value = job.answer
+        value = { summary: job.receipts.summary, answer: job.answer }
       }
       signal.throwIfAborted()
       return value
@@ -128,7 +139,9 @@ export function apply(ctx) {
       if (id === current?.id) current.stop()
       else discarded.add(id)
     } else if (packet.token) {
-      if (id === current?.id && current.ask?.token === packet.token) current.ask.resolve(packet.allow === true)
+      if (id === current?.id && current.ask?.token === packet.token) {
+        current.ask.resolve(current.ask.choices ? packet.choice : packet.allow === true)
+      }
     } else {
       queue = queue.then(async () => {
         if (discarded.delete(id)) return

@@ -1,0 +1,48 @@
+// A tool request, a transport acknowledgement and a successful application
+// check are different events. Only native receipts contribute input counts.
+export function evidence() {
+  const summary = { calls: 0, inputs: 0, reads: 0, failures: 0, status: 'no-call' }
+  function add(value, error = false) {
+    summary.calls++
+    const m = value?.metrics
+    if (Number.isSafeInteger(m?.dispatched) && m.dispatched > 0) summary.inputs += m.dispatched
+    if (Number.isSafeInteger(m?.reads) && m.reads > 0) summary.reads += m.reads
+    if (error || !value?.status) {
+      summary.failures++
+      summary.status = 'failed'
+    } else summary.status = value.status
+  }
+  return { add, summary }
+}
+
+export function outcome(summary) {
+  if (!summary.calls) return 'no-call'
+  if (summary.status === 'select-window') return 'select-window'
+  if (summary.failures || !['matched', 'observed', 'dispatched', 'listed'].includes(summary.status)) return 'unverified'
+  if (!summary.inputs) return summary.reads ? 'observed' : 'no-input'
+  return summary.status === 'matched' && summary.calls === 1 ? 'matched' : 'dispatched'
+}
+
+// The native chooser accepts only an index into our current candidate list.
+// Never guess the largest window or pass a model-selected ID to the driver.
+export async function windowTask({ app, goal }, execute, ask, signal) {
+  const args = { op: 'task', app, goal, mode: 'background' }
+  const first = await execute(args)
+  signal.throwIfAborted()
+  if (first?.status !== 'select-window' || first.metrics?.dispatched !== 0 || !Array.isArray(first.windows)) return first
+  const candidates = first.windows.filter(w => w.isOnScreen && w.onCurrentSpace !== false && w.windowId)
+  if (!candidates.length || candidates.length > 40) return first
+  const labels = candidates.map(w => {
+    const title = String(w.title || '未命名窗口').replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 90)
+    return title + '  ·  ' + (w.bounds ? Math.round(w.bounds.width) + ' × ' + Math.round(w.bounds.height) + '  ·  ' : '') + '#' + w.windowId
+  })
+  const selected = await ask('选择要操作的窗口。仅本次任务有效。', labels)
+  signal.throwIfAborted()
+  if (!Number.isInteger(selected) || !candidates[selected]) return first
+  const { windowId, title } = candidates[selected]
+  const fresh = await execute({ op: 'windows', app })
+  signal.throwIfAborted()
+  if (!fresh.windows?.some(w => w.windowId === windowId && w.title === title &&
+      w.isOnScreen && w.onCurrentSpace !== false)) return first
+  return execute({ ...args, windowId })
+}

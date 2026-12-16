@@ -74,8 +74,9 @@ export async function startBackend(signal, worker = new URL('./worker.js', impor
     const job = pending.get(msg.id)
     if (!job) return
     if (msg.question) {
-      job.approve(msg.question).then(allow => {
-        if (pending.has(msg.id)) write({ id: msg.id, token: msg.token, allow: allow === true })
+      job.approve(msg.question, msg.choices).then(answer => {
+        if (pending.has(msg.id)) write({ id: msg.id, token: msg.token, allow: answer === true,
+          choice: Number.isInteger(answer) ? answer : undefined })
       }).catch(() => close())
     } else if (msg.progress) job.progress(msg.progress)
     else if (msg.error) job.reject(new Error('DSH task failed'))

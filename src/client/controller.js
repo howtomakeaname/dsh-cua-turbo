@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { startBackend } from './backend.js'
+import { outcome } from './receipt.js'
 
 const execute = promisify(execFile)
 const browsers = new Set(['Google Chrome', 'Safari', 'Firefox', 'Microsoft Edge', 'Arc', 'Brave Browser'])
@@ -88,7 +89,7 @@ export function createDesktop(notify, lifetime, { start = startBackend, open = l
       if (active === local && !lifetime.aborted) notify(event)
     }
     const progress = task => update({ task })
-    const approve = async text => {
+    const approve = async (text, choices) => {
       signal.throwIfAborted()
       if (text.length > 3500) return false
       return new Promise(resolve => {
@@ -100,9 +101,9 @@ export function createDesktop(notify, lifetime, { start = startBackend, open = l
           update({ dismiss: id })
           resolve(ok)
         }
-        question = { id, finish }
+        question = { id, finish, choices }
         signal.addEventListener('abort', deny, { once: true })
-        update({ approval: id, detail: text })
+        update({ approval: id, detail: text, ...(choices && { choices: JSON.stringify(choices) }) })
       })
     }
     async function request(type, text) {
@@ -120,7 +121,7 @@ export function createDesktop(notify, lifetime, { start = startBackend, open = l
       stats.firstInputMs ??= performance.now() - start
       stats.dispatched++
     }
-    let result, status
+    let result, status, feedback
     update({ task: '正在执行', result: '', running: 'yes' })
     try {
       signal.throwIfAborted()
@@ -145,16 +146,23 @@ export function createDesktop(notify, lifetime, { start = startBackend, open = l
       } else {
         progress('正在处理电脑任务')
         const goal = opened ? '已请求打开 ' + opened + '，请继续未完成部分。\n' + transcript : transcript
-        result = kind === 'window'
+        const receipt = kind === 'window'
           ? await request('window', { app, goal: transcript })
           : await request('task', goal)
-        status = 'reported'
+        const { summary, answer } = receipt
+        status = summary ? outcome(summary) : 'no-call'
+        const count = summary?.inputs ?? 0
+        stats.dispatched = (stats.dispatched ?? 0) + count
+        feedback = 'DSH 窗口回执 ' + (summary?.calls ?? 0) + ' 次，输入 ' + count + ' 次'
+        result = [feedback, answer && 'DSH 回复\n' + answer].filter(Boolean).join('\n')
       }
       signal.throwIfAborted()
-      update({ result, task: status === 'prepared' ? '检索草稿 · 尚未发送' :
-        status === 'reported' ? 'DSH 回复 · 请核对' : status === 'dispatched' ? '已派发' : '未完成' })
+      const titles = { prepared: '检索草稿 · 尚未发送', 'no-call': 'DSH 没有调用电脑工具',
+        'select-window': '还未选定窗口', 'no-input': '未派发输入', observed: '仅读取了窗口',
+        dispatched: '已派发 · 请核对结果', matched: '已匹配窗口回执', unverified: '操作结果未确认' }
+      update({ result, task: titles[status] ?? '未完成' })
       // Do not forward the desktop transcript, links or tool output to Seed.
-      return { status, tree: status === 'prepared' ? '草稿已显示，未发送' : undefined }
+      return { status, tree: status === 'prepared' ? '草稿已显示，未发送' : feedback }
     } catch {
       update({ task: signal.aborted ? '已停止' : '未完成', result: signal.aborted ? '' :
         '请检查应用名、DSH 登录和电脑操作权限。未自动重试。' })
@@ -166,7 +174,10 @@ export function createDesktop(notify, lifetime, { start = startBackend, open = l
   }
   function handle(msg) {
     if (msg.event === 'approval') {
-      if (question && msg.id === question.id) question.finish(msg.allow === 'yes')
+      if (question && msg.id === question.id) {
+        if (!question.choices) question.finish(msg.allow === 'yes')
+        else question.finish(msg.allow === 'yes' && /^\d+$/.test(msg.choice) ? Number(msg.choice) : false)
+      }
     } else if (msg.event === 'cancel') cancel()
     else if (msg.event === 'task' && typeof msg.text === 'string' && msg.text.trim() && msg.text.length <= 2000) {
       void run({ kind: 'task', transcript: msg.text.trim() }, lifetime, {})
