@@ -16,11 +16,10 @@ export const instructions = [
 const text = { type: 'string', minLength: 1, maxLength: 256 }
 const list = items => ({ type: 'array', items, maxItems: 6 })
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
-const point = { type: 'integer', minimum: 0, maximum: 1000 }
 const screenTools = {
   click: ['仅按用户明确的点击要求单击一次。以整个共享屏幕宽高为 1000，左上角为 (0,0)，右下角为 (1000,1000)。选择目标中心。', object({
-    label: text, x: point, y: point,
-  }, ['label', 'x', 'y'])],
+    label: text, point: { ...text, description: '两个整数，横坐标在前，以空格分隔，例如 240 330。' },
+  }, ['label', 'point'])],
 }
 const tools = {
   inspect: ['查看当前窗口的可见控件，可选按文字筛选。', object({ query: text })],
@@ -38,7 +37,6 @@ const tools = {
 // Validate the same small schema sent to the model before compiling anything.
 // Window identifiers, permission modes and free-form programs are never tools.
 function valid(schema, value) {
-  if (schema.type === 'integer') return Number.isInteger(value) && value >= schema.minimum && value <= schema.maximum
   if (schema.type === 'string') return typeof value === 'string' &&
     (schema.enum ? schema.enum.includes(value) : value.trim() && value.length <= schema.maxLength &&
       !/[\u0000-\u001f\u007f\u2028\u2029]/u.test(value))
@@ -49,11 +47,29 @@ function valid(schema, value) {
       Object.hasOwn(schema.properties, k) && valid(schema.properties[k], value[k]))
 }
 
+// Seed can fold a coordinate pair into the first argument even when the
+// schema specifies two integers. Accept only one unambiguous bounded pair.
+function clickRequest(args) {
+  if (!args || !valid(text, args.label) || Object.keys(args).some(k => !['label', 'point', 'x', 'y'].includes(k))) throw new Error()
+  const integer = n => (typeof n === 'string' || typeof n === 'number') && /^[0-9]{1,4}$/.test(n) && Number(n) <= 1000
+  let { x, y } = args
+  if (Object.hasOwn(args, 'point') || !Object.hasOwn(args, 'y')) {
+    if (Object.hasOwn(args, 'y') || (Object.hasOwn(args, 'point') && Object.hasOwn(args, 'x'))) throw new Error()
+    const pair = args.point ?? x
+    if (typeof pair !== 'string' || !/^\d{1,4}(?: +|, *)\d{1,4}$/.test(pair)) throw new Error()
+    const pairValues = pair.split(/ +|, */)
+    x = pairValues[0]
+    y = pairValues[1]
+  }
+  if (!integer(x) || !integer(y)) throw new Error()
+  return { op: 'click', x: Number(x), y: Number(y) }
+}
+
 function request(target, name, raw, tools) {
   if (!Object.hasOwn(tools, name) || typeof raw !== 'string' || raw.length > 8192) throw new Error()
   const args = JSON.parse(raw)
+  if (name === 'click') return clickRequest(args)
   if (!valid(tools[name][1], args)) throw new Error()
-  if (name === 'click') return { op: 'click', ...args }
   if (name === 'inspect') return { ...target, op: 'observe', ...args }
   if (name === 'wait') return { ...target, op: 'watch', ...args, timeoutMs: 8000 }
   if (name === 'navigate') {
@@ -77,7 +93,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
   if (earlyButton && !validNavigationButton(earlyButton)) throw new Error('Expected one navigation button title')
   let revision = 1, active, heard = false, paused = false
   let utterance, invalidated = false, waiting, interruptedWait, previous, handled = false, local = false
-  let candidate, navigationStatus, requestedClick = false
+  let candidate, navigationStatus
   const seen = new Set(), turns = [], start = performance.now()
   const definitions = () => Object.entries(available).map(([name, [description, parameters]]) => ({
     type: 'function', name: name + '_' + revision, description, parameters,
@@ -111,18 +127,12 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     previous = interruptedWait
     interruptedWait = undefined
     candidate = navigationStatus = undefined
-    handled = local = requestedClick = false
+    handled = local = false
     invalidated = false
     heard = true
     utterance = new AbortController()
   }
-  function committed(transcript) {
-    if (screen && utterance) {
-      requestedClick = typeof transcript === 'string' && transcript.length <= 180 &&
-        /^(?:请|现在|帮我|麻烦|你|先|再|直接|在|给我|，|\s)*(?:点击|点开|点一下|单击|点|打开|切换到|选择|click\b|open\b).+/iu.test(transcript) &&
-        !/不|别|取消|停止|暂停|能否|怎么|如何|[?？]|付款|支付|购买|删除|授权|同意|允许|发送|提交|密码|密钥|发布|安装|转账|确认|don't|do not|stop|cancel|delete|pay|send|purchase|allow|grant|submit/i.test(transcript)
-    }
-
+  function committed() {
     utterance?.abort()
     utterance = undefined
   }
@@ -220,11 +230,6 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
             await waitForCommit(combined)
           }
           combined.throwIfAborted()
-          if (screen) {
-            await waitForCommit(combined)
-            combined.throwIfAborted()
-            if (!requestedClick) throw new Error('Explicit click request required')
-          }
           const output = screen ? await screen.click(args, combined, current) : await execute(args, combined, current)
           combined.throwIfAborted()
           result.status = output.status

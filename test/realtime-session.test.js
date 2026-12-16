@@ -187,7 +187,7 @@ test('display sharing is local to the panel and preview cannot grant clicks', as
   await denied
 })
 
-test('standalone visual clicks require consent, a current frame and one explicit completed utterance', async () => {
+test('standalone visual clicks require consent, a current frame and a model call without waiting for captions', async () => {
   for (const clicks of ['yes', 'no']) {
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(),
@@ -229,11 +229,9 @@ test('standalone visual clicks require consent, a current frame and one explicit
     await delay(5)
     speech()
     click('invalid', 3, -2)
-    click('valid', 3)
-    rx({ type: 'input_audio_buffer.committed' })
-    await delay(5)
     assert.deepEqual(points(), [])
-    final('帮我点击目录')
+    rx({ type: 'response.function_call_arguments.done',
+      items: [{ name: 'click_3', call_id: 'pair', arguments: JSON.stringify({ label: '目录', x: '50 330' }) }] })
     await delay(5)
     if (clicks === 'yes') {
       const [request] = points()
@@ -244,7 +242,7 @@ test('standalone visual clicks require consent, a current frame and one explicit
       await delay(5)
       assert.equal(points().length, 1)
       speech()
-      final('点击返回')
+      final('回上一页吧')
       click('aborted', 4)
       await delay(5)
       rx({ type: 'response.canceled' })

@@ -190,3 +190,22 @@ test('takeover and a changed partial both discard early navigation candidates', 
   assert.equal(actions.earlyNavigation(first + '解释结果给我'), undefined)
   assert.equal(driver.calls.length, 0)
 })
+
+test('Seed point formats are bounded and unambiguous even when both coordinates arrive as x', async () => {
+  const clicks = []
+  const actions = createActions({ target: {}, signal: new AbortController().signal, send() {}, feedback() {},
+    stats: metrics(), screen: { enabled: true, click(args) { clicks.push(args); return { status: 'preview' } } } })
+  const send = (args, n) => {
+    actions.speech()
+    return actions.accept([item(String(n), { label: '目录', ...args }, 'click_' + n)])
+  }
+  let n = 0
+  for (const args of [{ x: '214 331' }, { point: '214 327' }, { x: '501', y: '332' }, { x: 500, y: 1000 }]) {
+    await send(args, ++n)
+  }
+  for (const args of [{ x: '-1 0' }, { point: '300 300', y: 520 }, { x: true, y: false }, { x: null, y: 4 },
+    { point: '1001 40' }, { point: '1 2 3' }, { point: '0 0', pid: 5 }, { x: 12.2, y: 34 }, { point: '0 0\n' }]) {
+    await send(args, ++n)
+  }
+  assert.deepEqual(clicks.map(({ x, y }) => [x, y]), [[214, 331], [214, 327], [501, 332], [500, 1000]])
+})
