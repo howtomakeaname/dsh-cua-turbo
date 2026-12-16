@@ -19,6 +19,10 @@ function config(worker) {
     { insert: [
       { id: 'computer-use', name: '@deepseek-ai/dsh-computer-use' },
       { id: 'cua-macos', name: '@deepseek-ai/dsh-cua-macos' },
+      // Keep native window and click feedback without waiting for cursor travel.
+      { id: 'ui-cua', name: '@deepseek-ai/dsh-cua',
+        config: { enabled: true, blockSystemInput: true, blockAnimations: true } },
+      { id: 'cua-animations', name: '@deepseek-ai/dsh-cua-animations' },
       { id: 'cua-flow', name: modulePath('../plugin.js') },
       { id: 'client-worker', name: fileURLToPath(worker) },
     ] },

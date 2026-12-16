@@ -10,6 +10,8 @@
 
 从 0.3.0 起，标准预设可调用 `{"op":"status"}` 查看 `pointerOverlay.available`。它表示组件已注册，不能证明某次操作可见。Desktop 已加载组件时，在偏好设置中打开「显示操作动画」可显示移动过程。关闭后保留静态指针和边框，系统的减弱动态效果也可能生效。
 
+实时版的独立客户端和跨应用任务会在自己的 DSH 进程里加载原生边框与虚拟指针。默认直接标出操作位置，省去等待指针移动的时间。DSH 内启动的单窗口任务沿用宿主的动画设置。单纯启动应用或检索网页时没有窗口内点击目标。
+
 macOS 的独立 headless 配置已加载电脑操作、同时缺少 `ui-cua` 和动画组件时，可追加 [静态指针配置](../profiles/pointer-macos.yml)。已有组件的配置不要重复加载。测试脚本默认值和计时口径见[运行基准测试](https://github.com/howtomakeaname/dsh-skydive/blob/main/bench/README.md)。
 
 ## 调用通道
