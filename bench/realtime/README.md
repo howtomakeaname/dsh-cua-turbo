@@ -1,0 +1,60 @@
+# 实时语音与窗口操作实测
+
+2026-12-17，macOS arm64，DSH Desktop 0.3.0-rc.2，SeedRealtime 1.3.0.0。测试使用同一组普通话合成语音，每 20 毫秒送一包。只共享 RealtimeBench 的 AppKit 测试窗口。所有任务均在独立的 Seed 会话内进行。
+
+## 已打开的 DSH Desktop 窗口
+
+在 Desktop 会话中调用 `cua_run_code`，加载分支的会话与窗口驱动，通过用户批准的 `tools.cua` 读取和操作测试窗口。保留已安装的插件。这条路径绕过本地麦克风、扬声器和面板，使用合成音频和系统 JPEG 转码。计时从第一包语音开始，排除建连、应用授权和宿主发起调用的时间。
+
+| 任务 | 达标次数 | 窗口记录 |
+| --- | --- | --- |
+| 说完前打开目录，只靠模型调用 | 0/3 | 三次均打开，分别晚于语音结束 1583、1640、1536 ms |
+| 说完前打开目录，预先指定按钮 | 1/1 | 开口后 3590 ms 点击，距说完还有 6350 ms |
+| 查询后保持静默，数据就绪再继续 | 2/2 | 就绪后 1040、1157 ms 点击下一步，两次均显示核对完成 |
+| 等蓝色时改点绿色，仅用模型处理改口 | 0/4 | 四次均收到取消事件，均未点击蓝色，也未点击绿色 |
+| 等蓝色时改点绿色，启用完整转写纠正 | 2/2 | 改口开始后 555、794 ms 收到取消事件，改口结束后 1773、1706 ms 点到绿色，蓝色零次 |
+
+这 12 次是开发过程中的在线试验，期间调整过提示、等待判定和本地处理。样本小，不能推算其他应用的成功率或通用加速倍数。调试期间未送入完整任务的授权及连接检查不计入。独立窗口日志记录实际输入，模型说「完成」不计分。[逐次事件](desktop.json)只含相对时间、帧数、固定控件和事件名。
+
+- 提前导航使用预先指定的「打开目录」和两次持续增长的相同首句。模型返回的工具调用均未早于长句结尾。该项只检查点击时机、次数及窗口状态，不评价口头回答。
+- 静默跟进使用等待工具与回执，不能据此推断仅靠视频帧就能主动推进。
+- 改口使用「改一下，不要点蓝色了，直接点绿色」。插件仅在被中断的等待目标与原按钮匹配且完整转写符合规则时才本地处理。取消事件不是撤销回执。
+- 三项均为受控交互检查。尚未衡量真人说话的回声、噪声、口音、麦克风权限或复杂跨应用任务。
+
+## 复现
+
+在仓库根目录运行。第一条仅重算已提交的数据。第二条用独立 DSH 配置测试两条真实 CUA 调用路径，模型事件为脚本生成，无需语音服务。
+
+```sh
+node --test test/realtime-score.test.js
+FLOW_REALTIME=1 FLOW_SAMPLES=2 npm run bench:macos
+```
+
+在线实测需先按[语音说明](../../docs/voice.md)配置 Key，启用辅助功能和屏幕录制权限。语音合成依赖 macOS 的 Tingting 和 ffmpeg。调用在线服务会产生费用。下列命令在隔离配置运行，测试应用名为 FlowBench。去掉 `FLOW_EARLY_NAV=1` 可以测未提前授权的长句。
+
+```sh
+bash bench/realtime/speech.sh
+FLOW_EARLY_NAV=1 FLOW_SEED_ONLINE=1 npm run bench:macos
+```
+
+查看 `SEED_SCORE`，不要只看命令退出码。一次[隔离复核](isolated.json)的三个结果分别是提前 6555 ms、就绪后 799 ms 和改口结束后 1545 ms。它们未计入上表。
+
+如需复现 Desktop 路径，先生成语音，然后运行以下两条命令。测试窗口将在 30 分钟后自动关闭。
+
+```sh
+bash bench/realtime/build.sh
+open .local/seed-realtime-lab/RealtimeBench.app
+```
+
+在已有 Desktop 会话的 `cua_run_code` 中执行下列程序，将路径改为当前仓库的绝对路径。只授权本次测试应用。每条 `trial` 都会新建付费会话，建议逐条运行。DSH 缓存模块时，修改源码后需新建测试会话。
+
+```js
+var rt = await import('file:///path/to/repo/bench/realtime/online.js')
+var trial = await rt.desktop(() => tools)
+inspect(JSON.stringify(await trial('early')))
+inspect(JSON.stringify(await trial('early-local')))
+inspect(JSON.stringify(await trial('silent')))
+inspect(JSON.stringify(await trial('blue')))
+```
+
+将单次返回的对象与对应的 `.local/seed-realtime-lab/input-<pid>.log` 文本交给 [score.js](score.js) 的 `score(evidence(result, log))`。它根据最近一次重置对齐时钟，拒绝多余点击或缺失回执。保持测试窗口独立，测试期间不要手动操作该窗口。

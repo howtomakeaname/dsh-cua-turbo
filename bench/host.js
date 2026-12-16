@@ -70,6 +70,12 @@ export function apply(ctx) {
     return result.value
   }
   async function bench() {
+    if (process.env.FLOW_SEED_ONLINE === '1') {
+      const { isolated } = await import('./realtime/isolated.js')
+      const owner = await launch()
+      try { await isolated(ctx, owner.agent, app) } finally { await owner.dispose() }
+      return
+    }
     const standard = await launch()
     const plugin = await launch()
     const direct = await launch('direct')
@@ -157,6 +163,15 @@ export function apply(ctx) {
       const timing = Object.fromEntries(Object.entries(results).map(([key, rows]) =>
         [key, { firstMs: percentiles(rows.map(r => r.first)), totalMs: percentiles(rows.map(r => r.total)) }]))
       console.log(JSON.stringify({ transport, count, releases, fullBytes, unchangedBytes, timing }, null, 2))
+      if (process.env.FLOW_REALTIME === '1') {
+        const { smoke } = await import('./realtime/smoke.js')
+        for (const preset of [undefined, 'direct']) {
+          const owner = await launch(preset)
+          try {
+            await smoke(ctx, owner.agent, { app, windowId, mode: 'background' }, count++, caps.permissions.screenRecording)
+          } finally { await owner.dispose() }
+        }
+      }
     } finally {
       await Promise.all([standard.dispose(), plugin.dispose(), direct.dispose(), ptc.dispose()])
     }

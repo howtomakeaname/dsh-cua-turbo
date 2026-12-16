@@ -10,7 +10,11 @@ export FLOW_FIXTURE="$work/FlowBench.app"
 trap 'if [[ -n "${pid:-}" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf -- "$work"' EXIT
 dir="$FLOW_FIXTURE/Contents"
 mkdir -p "$dir/MacOS"
-swiftc bench/Fixture.swift -o "$dir/MacOS/FlowBench"
+fixture=bench/Fixture.swift
+if [[ "${FLOW_SEED_ONLINE:-}" == 1 ]]; then
+  fixture=bench/realtime/Fixture.swift
+fi
+swiftc "$fixture" -o "$dir/MacOS/FlowBench"
 cat > "$dir/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

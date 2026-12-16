@@ -1,0 +1,5 @@
+[
+  {"mode":"local-navigation","name":"early","frames":20,"events":[[0,"audio-start"],[9940,"audio-end"],[11068,"response.function_call_arguments.done"]],"fixture":[[3385,"input=打开目录"],[3385,"state=目录已打开"]]},
+  {"mode":"model","name":"silent","frames":23,"events":[[0,"audio-start"],[6620,"audio-end"],[7408,"response.function_call_arguments.done"],[8695,"response.function_call_arguments.done"],[11609,"matched"],[11830,"response.function_call_arguments.done"],[12334,"matched"]],"fixture":[[8234,"input=查询"],[8234,"state=正在加载"],[11383,"state=数据已就绪"],[12182,"input=下一步"],[12182,"state=核对完成"]]},
+  {"mode":"local-correction","name":"blue","frames":20,"events":[[0,"audio-start"],[3400,"audio-end"],[4216,"response.function_call_arguments.done"],[5252,"response.function_call_arguments.done"],[5780,"correction-start"],[6440,"response.canceled"],[6440,"interrupted"],[8700,"correction-end"]],"fixture":[[4859,"input=开始准备"],[4859,"state=正在准备"],[10245,"input=绿色"],[10245,"state=已选绿色"]]}
+]
