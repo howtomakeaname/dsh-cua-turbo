@@ -51,8 +51,9 @@ export function connectFlow(getTools, plan) {
     current = new AbortController()
     try {
       const signal = AbortSignal.any([current.signal, AbortSignal.timeout(120000)])
+      const scoped = steps && { ...driver, guard: { windows: [] } }
       const result = steps
-        ? await runBatch(steps, (step, stats) => run(step, driver, signal, stats), signal)
+        ? await runBatch(steps, (step, stats) => run(step, scoped, signal, stats), signal)
         : await run(args, driver, signal)
       history.push({ op: args.op, status: result.status ?? 'ok', ...result.metrics })
       if (history.length > 20) history.shift()

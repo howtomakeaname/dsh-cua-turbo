@@ -152,7 +152,7 @@ export function createDriver(ctx, exec, route, retained = new Map()) {
       }
       if (!response.result) throw new Error(response.error || 'No verified action result')
       const { result, snapshot, started } = response
-      if (this.guard && response.guard) this.guard.key = response.guard.key
+      if (this.guard && response.guard) this.guard.windows = response.guard.windows
       Object.assign(stats, result.metrics, { combined: 1 })
       if (stats.firstInputMs !== null) stats.firstInputMs += started - (performance.timeOrigin + start)
       stats.totalMs = performance.now() - start

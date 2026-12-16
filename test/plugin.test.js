@@ -543,3 +543,26 @@ test('multi-window hints preserve focus evidence and deduplicate editor guidance
   assert.match(hint(true), /expect activeCell=/)
   assert.match(hint(false), /暂停输入/)
 })
+
+for (const raw of [false, true]) {
+  test('saved text remains protected across intervening windows, raw=' + raw, async () => {
+    const { d, call } = harness({ raw })
+    const forward = d.call
+    d.call = async (method, params, signal) => {
+      const value = await forward(method, params, signal)
+      if (method === 'getApp') return { appHandle: params.selector }
+      if (method === 'getState') return { ...value, appHandle: params.appHandle }
+      return value
+    }
+    d.tree = ['Header', 'Body'].map((s, i) => '- [' + i +
+      '] AXTextArea valueWritable=true = "' + s + '" selection=unavailable').join('\n')
+    const save = app => ({ op:'act', app, windowId:'main', plan:'key cmd+s' })
+    const batch = await call({ op:'batch', mode:'background',
+      steps:[save('Alpha'), save('Beta'), save('Alpha'), save('Gamma')] })
+    assert.equal(batch.status,'repeat-blocked')
+    assert.equal(batch.stoppedAt,3)
+    assert.equal(batch.metrics.dispatched,2)
+    assert.equal((await call({...save('Beta'), mode:'background'})).status, 'repeat-blocked')
+    assert.equal((await call({...save('Gamma'), mode:'background'})).status, 'dispatched')
+  })
+}

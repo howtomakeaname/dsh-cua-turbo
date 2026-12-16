@@ -148,6 +148,11 @@ export async function run(args, driver, signal, stats = metrics()) {
     return { ...(columns && { columns }), paragraphs, ...(savedText && { saveReadback:
       savedText === paragraphs.join('\n') ? 'unchanged-after-shortcut' : 'changed-after-shortcut' }), ...frame }
   }
+  // An intervening edit in another window must not erase a verified
+  // receipt. Retain only bounded digests during this agent turn.
+  const identity = driver.guard && createHash('sha256')
+    .update(JSON.stringify([target.appHandle, windowId])).digest('hex')
+  const previous = driver.guard?.windows?.find(entry => entry.id === identity)?.key
   const buttonKey = (frame, name) => createHash('sha256').update(frame).update(name).digest('hex')
   // Saving can change toolbar state while leaving all document paragraphs
   // untouched. Keep only a digest, scoped to the same application and window.
@@ -157,10 +162,13 @@ export async function run(args, driver, signal, stats = metrics()) {
     if (surface.expanded && !args.includeMenus) driver.snapshot?.rememberSize?.(target)
     const observed = readback(surface.view, prior)
     if (driver.guard && stats.dispatched && !surface.dirty && status !== 'repeat-blocked') {
-      driver.guard.key = lastButton ? buttonKey(surface.view.frame, lastButton) : null
+      const remaining = (driver.guard.windows ?? []).filter(entry => entry.id !== identity)
+      let key = lastButton ? buttonKey(surface.view.frame, lastButton) : null
       if (observed.saveReadback === 'unchanged-after-shortcut' && args.mode === 'background') {
-        driver.guard.key = saveKey(savedText)
+        key = saveKey(savedText)
       }
+      if (key) remaining.unshift({ id: identity, key })
+      driver.guard.windows = remaining.slice(0, 12)
     }
     if (!surface.dirty && status !== 'stale' && !args.includeMenus) driver.snapshot?.put(target, surface.view)
     return finish({ status, windowId, ...(completed.length && { completed }), ...observed })
@@ -326,15 +334,15 @@ export async function run(args, driver, signal, stats = metrics()) {
         continue
       }
       const button = item?.role === 'Button' && ['click', 'invoke'].includes(action.op.method)
-      if (button && !args.frame && driver.guard?.key === buttonKey(surface.view.frame, item.name)) {
+      if (button && !args.frame && previous === buttonKey(surface.view.frame, item.name)) {
         return result('repeat-blocked')
       }
       const save = action.op.method === 'pressKey' && step.key === 's' &&
         step.mods.length === 1 && step.mods[0] === 'command'
       if (save && mode === 'background' && !stats.dispatched && !args.frame && !args.query &&
-          !surface.view.secureFocus && driver.guard?.key?.startsWith('save:')) {
+          !surface.view.secureFocus && previous?.startsWith('save:')) {
         const paragraphs = visibleParagraphs(surface.view)
-        if (paragraphs && driver.guard.key === saveKey(paragraphs.join('\n'))) {
+        if (paragraphs && previous === saveKey(paragraphs.join('\n'))) {
           return { ...result('repeat-blocked'), saveReadback: 'repeat-blocked' }
         }
       }

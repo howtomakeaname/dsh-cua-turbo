@@ -235,7 +235,7 @@ export function apply(ctx, config = {}) {
         handles.set(agent, retained)
         const driver = createDriver(ctx, exec, route, retained)
         if (exec.toolStep) {
-          driver.guard = guards.get(agent) ?? { key: null }
+          driver.guard = guards.get(agent) ?? { windows: [] }
           guards.set(agent, driver.guard)
         }
         driver.snapshot = snapshots.get(agent) ?? new Snapshot()
