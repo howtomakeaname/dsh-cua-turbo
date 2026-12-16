@@ -43,6 +43,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     var audio = DuplexAudio()
     var idleTitle = ""
     let status = NSTextField(labelWithString: "")
+    let sentFrames = NSTextField(labelWithString: "")
     let detail = NSTextField(wrappingLabelWithString: "")
     let user = NSTextField(labelWithString: "")
     let answer = NSTextField(labelWithString: "")
@@ -263,7 +264,14 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         answer.textColor = .secondaryLabelColor
         put(user, 20, 119, 410, 22)
         put(answer, 20, 93, 410, 22)
-        put(status, 20, 62, 410, 22)
+        put(status, 20, 62, standalone ? 277 : 410, 22)
+        if standalone {
+            sentFrames.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            sentFrames.textColor = .secondaryLabelColor
+            sentFrames.alignment = .right
+            sentFrames.toolTip = "本次会话已发出的屏幕帧数。模型的工具调用和 DSH 执行回执单独显示。"
+            put(sentFrames, 300, 62, 130, 22)
+        }
         put(toggle, 158, 14, 150, 35)
         put(stop, 310, 14, 124, 35)
         screen.selected = { [weak self] ok in
@@ -431,6 +439,9 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         guard !finished else { return }
         if info["app"] != nil { show(info) }
         if standalone { taskUpdate(info) }
+        if let count = info["sentFrames"] {
+            sentFrames.stringValue = "画面已发 " + count + " 帧"
+        }
         if info["display"] != nil && connected && share.state == .on { screen.frame() }
         if info["cancelPoint"] != nil { cancelPoint() }
         if let token = info["point"] { point(token, info) }

@@ -223,6 +223,7 @@ test('standalone visual clicks require consent, a current frame and a model call
     assert.deepEqual(points(), [])
     packet(child, 'jpeg', '/9j/')
     await delay(5)
+    assert.deepEqual(ui.filter(e => e.sentFrames), [{ sentFrames: '1' }])
     speech()
     final('不要点击目录')
     click('negative', 2)

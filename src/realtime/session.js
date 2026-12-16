@@ -291,6 +291,7 @@ export async function realtimeSession(args, driver, signal, stats,
         if (client.image(msg.data)) {
           images++
           lastFrame = performance.now()
+          if (standalone) notify({ sentFrames: String(images) })
         }
         schedule(510)
       } else if (msg.event === 'point' && (standalone || crossApp)) {
