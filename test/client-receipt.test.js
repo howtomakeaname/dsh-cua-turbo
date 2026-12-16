@@ -1,10 +1,28 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { evidence, failedReceipt, outcome, windowTask, withinBudget } from '../src/client/receipt.js'
+import { evidence, failedReceipt, outcome, windowTask, withinBudget, localConsent } from '../src/client/receipt.js'
 import { createDesktop } from '../src/client/controller.js'
 import { metrics } from '../src/run.js'
 
 const request = { app: 'Writer', goal: 'Edit the report and verify it' }
+test('only the active standalone computer task grants private DSH requests', () => {
+  const agent = {}
+  for (const id of ['cua-app-access', 'cua-flow-action']) {
+    const q = { id, intent: { kind: 'approval' } }
+    const req = { agent, questions: [q] }
+    for (const kind of ['task', 'window']) {
+      const job = { agent, kind }
+      assert.equal(localConsent(job, req, true), 'allow')
+      assert.equal(localConsent(job, req, false), 'ask')
+      assert.equal(localConsent({ ...job, stopped: true }, req, true), 'deny')
+      assert.throws(() => localConsent(job, { ...req, agent: {} }, true))
+      assert.throws(() => localConsent(job, { agent, questions: [q, q] }, true))
+      assert.throws(() => localConsent(job, { agent, questions: [{ ...q, id: 'unrelated' }] }, true))
+    }
+    assert.equal(localConsent({ agent, kind: 'search' }, req, true), 'deny')
+  }
+})
+
 test('a post-input error retains only the plugin counter and never allows a replay', async () => {
   const failure = failedReceipt(new Error('Window changed. (3 acknowledged inputs. Inspect before retrying.)'))
   const log = evidence()

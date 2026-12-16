@@ -210,7 +210,10 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             scope.target = self
             scope.action = #selector(updateChoice)
             scope.setAccessibilityLabel("语音电脑任务模式")
-            scope.toolTip = "全局任务可操作多个应用，每个应用仍需授权。单窗优先让已知应用直接执行。"
+            scope.toolTip = "全局任务可操作多个应用。单窗优先让已知应用直接执行。"
+            if !hosted {
+                detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n执行任务时默认允许访问和操作所有应用。\n接管时仍在共享，点「结束」停止共享。"
+            }
             put(scope, 242, 179, 192, 32)
             toggle.keyEquivalent = ""
             taskLabel.font = .boldSystemFont(ofSize: 14)

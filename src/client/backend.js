@@ -29,7 +29,7 @@ function config(worker) {
   ]
 }
 
-export async function startBackend(signal, worker = new URL('./worker.js', import.meta.url)) {
+export async function startBackend(signal, worker = new URL('./worker.js', import.meta.url), standalone = false) {
   const dir = await mkdtemp(join(tmpdir(), 'skydive-'))
   const cwd = join(dir, 'workspace'), patch = join(dir, 'client.yml')
   let child, closed = false
@@ -54,6 +54,7 @@ export async function startBackend(signal, worker = new URL('./worker.js', impor
     await writeFile(patch, JSON.stringify(config(worker)), { mode: 0o600 })
     signal.throwIfAborted()
     const env = { ...process.env, DSH_HOME: join(dir, 'home'), DSH_PERMISSION_MODE: 'read-only' }
+    env.DSH_SKYDIVE_STANDALONE = standalone ? '1' : '0'
     delete env.DSH_SKYDIVE_SEED_API_KEY
     child = spawn(cli, ['headless', '--patch', patch, 'SkyDive'], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] })
   } catch (error) {

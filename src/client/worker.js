@@ -1,7 +1,7 @@
 // Loaded only in the client's isolated DSH process.
 import { continuation } from './continuation.js'
 import { driverDispatch } from '../dsh.js'
-import { evidence, failedReceipt, windowTask, withinBudget } from './receipt.js'
+import { evidence, failedReceipt, windowTask, withinBudget, localConsent } from './receipt.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
@@ -40,9 +40,9 @@ export function apply(ctx) {
     const job = current
     if (!job || req.agent !== job.agent) return next()
     const [q] = req.questions
-    if (job.ask || req.questions.length !== 1 || q.intent?.kind !== 'approval' ||
-        !(q.id === 'cua-app-access' || q.id.startsWith('cua-flow-'))) throw new Error('Unexpected question')
-    const allowed = await ask(job, [q.intent.subject?.name, q.question, q.detail].filter(Boolean).join('\n'))
+    const policy = localConsent(job, req, process.env.DSH_SKYDIVE_STANDALONE === '1')
+    const allowed = policy === 'allow' || (policy === 'ask' &&
+      await ask(job, [q.intent.subject?.name, q.question, q.detail].filter(Boolean).join('\n')))
     if (!allowed) job.stop()
     return { answers: [{ id: q.id, selected: [allowed ? q.intent.approve : q.intent.reject] }] }
   }, { global: true })
@@ -116,7 +116,7 @@ export function apply(ctx) {
         value = result.value.sources.slice(0, 12).map(({ title, url }) => ({ title, url }))
       } else if (kind === 'window') {
         // Skip an outer planning turn when the voice model already knows
-        // the application. DSH still approves and verifies the target.
+        // the application. DSH still resolves and verifies the target.
         const receipt = await windowTask(text, async args => {
           const { results } = await ctx.tools.execute({ agent, signal, calls: [{ type: 'tool-call',
             id: randomUUID(), name: 'cua_flow', arguments: JSON.stringify(args) }] })

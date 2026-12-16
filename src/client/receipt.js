@@ -1,3 +1,15 @@
+// This policy belongs to a private worker for one running client. No
+// persistent DSH grants or macOS privacy settings are changed.
+export function localConsent(job, request, standalone) {
+  const [q] = request.questions
+  if (!job.agent || job.agent !== request.agent || job.ask || request.questions.length !== 1 ||
+      q.intent?.kind !== 'approval' || !(q.id === 'cua-app-access' || q.id?.startsWith('cua-flow-'))) {
+    throw new Error('Unexpected question')
+  }
+  if (job.stopped || !['task', 'window'].includes(job.kind)) return 'deny'
+  return standalone ? 'allow' : 'ask'
+}
+
 // A tool request, a transport acknowledgement and a successful application
 // check are different events. Only native receipts contribute input counts.
 export function evidence() {

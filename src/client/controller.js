@@ -66,7 +66,9 @@ export function draft(sources, count = 3) {
 
 // Runs before voice capture. Warming DSH does not start a turn, ask the
 // model anything or grant access to a window.
-export function createDesktop(notify, lifetime, { start = startBackend, open = launcher() } = {}) {
+export function createDesktop(notify, lifetime, {
+  start = signal => startBackend(signal, undefined, true), open = launcher(),
+} = {}) {
   let active, question, backend
   function warm() {
     backend = start(lifetime).catch(() => null)

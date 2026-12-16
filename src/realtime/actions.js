@@ -33,7 +33,7 @@ const clientTools = {
 // window later. The local session owns the scope, never the model.
 const globalTools = {
   ...clientTools,
-  computer_use: ['执行完整电脑任务，包括跨应用、表格、文档和浏览器界面操作。只传 {}，本机会接收用户原话，按需定位和授权每个应用。', object({})],
+  computer_use: ['执行完整电脑任务，包括跨应用、表格、文档和浏览器界面操作。只传 {}，本机会接收用户原话并定位应用。', object({})],
 }
 const tools = {
   inspect: ['查看当前窗口的可见控件，可选按文字筛选。', object({ query: text })],
