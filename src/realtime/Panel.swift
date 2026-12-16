@@ -55,6 +55,13 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     let receipt = NSTextView()
     var approval: (id: String, window: NSWindow)?
     var running = false
+    var hosted = false
+    let bar = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 334, height: 48),
+                      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    let barText = NSTextField(labelWithString: "SkyDive")
+    let hint = NSTextField(labelWithString: "点麦克风开始 · 尚未共享")
+    let mic = NSButton()
+    let expand = NSButton()
     let share = NSButton(checkboxWithTitle: "共享整个屏幕（含其他窗口和通知）", target: nil, action: nil)
     let clicks = NSButton(checkboxWithTitle: "允许语音跨应用点击", target: nil, action: nil)
     let toggle = NSButton()
@@ -66,6 +73,74 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     var monitor: Any?
     var bounds = CGRect.zero
     var anchor: CGPoint?
+
+    func showBar() {
+        bar.isFloatingPanel = true
+        bar.isReleasedWhenClosed = false
+        bar.backgroundColor = .clear
+        bar.isOpaque = false
+        bar.level = .statusBar
+        bar.hasShadow = true
+        bar.hidesOnDeactivate = false
+        bar.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        let bg = NSVisualEffectView(frame: bar.contentView!.bounds)
+        bg.material = .popover
+        bg.state = .active
+        bg.wantsLayer = true
+        bg.layer?.cornerRadius = 24
+        bg.layer?.masksToBounds = true
+        bar.contentView = bg
+        let exit = NSButton()
+        func control(_ button: NSButton, _ x: Int, _ icon: String, _ title: String, _ action: Selector) {
+            button.frame = NSRect(x: x, y: 6, width: 36, height: 36)
+            button.isBordered = false
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: title)
+            button.toolTip = title
+            button.target = self
+            button.action = action
+            bg.addSubview(button)
+        }
+        control(mic, 6, "mic.fill", "语音设置", #selector(barMic))
+        mic.contentTintColor = .systemBlue
+        mic.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        control(expand, 254, "chevron.down", "展开或收起", #selector(toggleDetails))
+        control(exit, 290, "xmark", "结束并退出", #selector(finish))
+        barText.frame = NSRect(x: 48, y: 23, width: 202, height: 19)
+        barText.font = .systemFont(ofSize: 13, weight: .semibold)
+        hint.frame = NSRect(x: 48, y: 6, width: 202, height: 17)
+        hint.font = .systemFont(ofSize: 11.5)
+        hint.textColor = .secondaryLabelColor
+        for label in [barText, hint] {
+            label.usesSingleLineMode = true
+            label.lineBreakMode = .byTruncatingTail
+            bg.addSubview(label)
+        }
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        positionBar()
+        NotificationCenter.default.addObserver(self, selector: #selector(positionBar),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        bar.orderFrontRegardless()
+    }
+
+    @objc func positionBar() {
+        guard let area = (bar.screen ?? NSScreen.main)?.visibleFrame else { return }
+        bar.setFrameTopLeftPoint(NSPoint(x: area.midX - bar.frame.width / 2, y: area.maxY - 8))
+        window.setFrameTopLeftPoint(NSPoint(x: area.midX - window.frame.width / 2, y: bar.frame.minY - 8))
+    }
+
+    func details(_ show: Bool) {
+        guard standalone, approval == nil else { return }
+        expand.image = NSImage(systemSymbolName: show ? "chevron.up" : "chevron.down", accessibilityDescription: show ? "收起" : "展开")
+        if show {
+            positionBar()
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else { window.orderOut(nil) }
+    }
+    @objc func toggleDetails() { details(!window.isVisible) }
+    @objc func barMic() {
+        if connected { startOrPause() } else { details(true) }
+    }
 
     func show(_ info: [String: String]) {
         let live = info["mode"] == "background"
@@ -114,9 +189,10 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             put(clicks, 234, 249, 200, 26)
         }
         if standalone {
+            hosted = info["hosted"] == "yes"
             window.title = "SkyDive"
             title.stringValue = "实时语音"
-            detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n允许操作后可启动应用、搜索和点击，任务可交给 DSH。\n接管时仍在共享，点「结束」停止共享。"
+            detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n允许操作后可提前打开应用、搜索、点击或交给 DSH。\n接管时仍在共享，点「结束」停止共享。"
             share.state = .on
             share.isEnabled = false
             share.title = "整屏共享（含通知）"
@@ -202,6 +278,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         screen.ended = { [weak self] in self?.finish() }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(finish),
             name: NSWorkspace.screensDidSleepNotification, object: nil)
+        if standalone { showBar(); return }
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -236,6 +313,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
 
     func taskUpdate(_ info: [String: String]) {
         if let task = info["task"] { taskLabel.stringValue = task }
+        if let task = info["task"] { hint.stringValue = task }
         if let value = info["running"] {
             running = value == "yes"
             runTask.title = running ? "停止" : "执行"
@@ -251,6 +329,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             window.endSheet(sheet, returnCode: .cancel)
         }
         guard let id = info["approval"], let detail = info["detail"], approval == nil else { return }
+        details(true)
         let alert = NSAlert()
         alert.messageText = "允许本次电脑操作？"
         alert.informativeText = detail
@@ -332,6 +411,13 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         audio.flush()
         toggle.title = value ? "继续操作" : "接管"
         status.stringValue = value ? "已接管 · 仍在共享音视频" : "正在聆听 · 可直接说话"
+        if standalone {
+            barText.stringValue = value ? "SkyDive  ·  已接管" : "SkyDive  ·  正在聆听"
+            hint.stringValue = value ? "仍在共享 · 点右侧 × 结束" : "正在共享 · 可随时打断"
+            mic.image = NSImage(systemSymbolName: value ? "play.fill" : "pause.fill",
+                                accessibilityDescription: value ? "继续" : "接管")
+            mic.toolTip = value ? "继续" : "接管"
+        }
     }
 
     func handle(_ info: [String: String]) {
@@ -350,6 +436,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             answer.textColor = .labelColor
             audio.begin()
             setPaused(false)
+            if standalone { details(false) }
             if !audio.voiceProcessing {
                 status.stringValue = "正在聆听 · 兼容模式，建议戴耳机避免回声"
             }
@@ -378,9 +465,15 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         if let rect = info["bounds"] { bounds = NSRectFromString(rect) }
         if info["flush"] != nil { audio.flush() }
         if let value = info["paused"] { setPaused(value == "yes") }
-        if let value = info["user"] { user.stringValue = "你    " + value }
+        if let value = info["user"] {
+            user.stringValue = "你    " + value
+            if !paused { hint.stringValue = value }
+        }
         if let value = info["answer"] { answer.stringValue = "助手    " + value }
-        if !paused, let value = info["status"] { status.stringValue = value }
+        if !paused, let value = info["status"] {
+            status.stringValue = value
+            if !running { hint.stringValue = value }
+        }
         if !paused, let sound = info["play"] { audio.play(sound) }
     }
 
@@ -416,14 +509,24 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         marker = ring
         pending = token
         status.stringValue = "准备点击蓝圈位置 · 按 Esc 结束"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+        // A DSH target goes through a second, window-scoped authorization
+        // and hit check. Start that work immediately; keep the visual cue.
+        let routeToHost = !standalone || hosted
+        DispatchQueue.main.asyncAfter(deadline: .now() + (routeToHost ? 0 : 0.65)) {
             guard self.pending == token else { return }
-            self.marker?.orderOut(nil)
-            self.marker = nil
+            if routeToHost {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                    ring.orderOut(nil)
+                    if self.marker === ring { self.marker = nil }
+                }
+            } else {
+                self.marker?.orderOut(nil)
+                self.marker = nil
+            }
             self.pending = nil
             guard !self.finished, !self.paused, self.screen.point(x: x, y: y) == location,
                   let element = permittedTarget(location), CFEqual(owner, element) else { reject(); return }
-            if !self.standalone {
+            if routeToHost {
                 guard var hit = windowAt(location, element) else { reject(); return }
                 hit["event"] = "point"
                 hit["id"] = token

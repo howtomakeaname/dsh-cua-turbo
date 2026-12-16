@@ -89,3 +89,30 @@ test('stop cancels online work without attempting a second action', async () => 
   assert.equal(runs, 1)
   ctl.abort()
 })
+
+test('hosted window and public search tasks keep the original DSH connection', async () => {
+  const { hostedClient } = await import('../src/client/hosted.js')
+  const calls = [], agent = {}, stop = new AbortController()
+  const ctx = { tools: {
+    get: name => name === 'web_search',
+    async execute(request) {
+      assert.equal(request.agent, agent)
+      calls.push(request.calls[0].name)
+      return { results: [{ result: { value: { sources: [{ title: 'A', url: 'https://example.org' }] } } }] }
+    },
+  } }
+  const base = {
+    async execute(args) { calls.push(args); return { status: 'matched' } },
+    async connect(args) { calls.push(args); return { appHandle: '1', windows: [] } },
+  }
+  const client = hostedClient(ctx, { agent }, base, {
+    start: () => assert.fail('unexpected extra worker'), launch: async () => calls.push('launch'),
+  })(() => {}, stop.signal)
+  const submit = args => client.run(args, stop.signal, metrics())
+  assert.equal((await submit({ kind: 'window', app: 'Example', transcript: '填入时间' })).status, 'reported')
+  assert.equal((await submit({ kind: 'search', query: 'weather', app: 'Safari' })).status, 'prepared')
+  assert.deepEqual(calls[0], { op: 'task', app: 'Example', goal: '填入时间', mode: 'background' })
+  assert.deepEqual(calls[1], { op: 'windows', app: 'Safari' })
+  assert.deepEqual(calls.slice(2).sort(), ['launch', 'web_search'])
+  stop.abort()
+})

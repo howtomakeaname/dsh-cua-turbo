@@ -121,10 +121,10 @@ export function apply(ctx, config = {}) {
   const route = config.planner
   const voice = config.voice === true && process.platform === 'darwin'
   const realtime = config.realtime === true && process.platform === 'darwin'
-  const panels = [...(voice ? ['voice'] : []), ...(realtime ? ['realtime'] : [])]
+  const panels = [...(voice ? ['voice'] : []), ...(realtime ? ['realtime', 'skydive'] : [])]
   const schema = panels.length ? { ...parameters, properties: {
     ...parameters.properties, op: { ...parameters.properties.op, enum: [...parameters.properties.op.enum, ...panels],
-      description: 'Only on explicit request: voice for local dictation, realtime for SeedRealtime cloud voice and window sharing. Require exact app and windowId. Omit other options except mode (preview or background).' },
+      description: '明确要求打开 SkyDive 或全局语音悬浮窗时仅传 op=skydive，无需查询窗口。单窗口 voice 本地听写和 realtime 实时看屏需指定 app、windowId，mode 可为 preview 或 background。' },
   } } : parameters
   if (route !== undefined && (!route || typeof route.provider !== 'string' || !route.provider ||
       typeof route.model !== 'string' || !route.model)) throw new Error('planner requires provider and model')
@@ -154,7 +154,8 @@ export function apply(ctx, config = {}) {
   })
   ctx.tools.register({
     name: 'cua_flow', parameters: schema, output: { schema: {}, render },
-    guidance: { order: 'TOOL_COMPUTER_USE', text: instructions },
+    guidance: { order: 'TOOL_COMPUTER_USE', text: instructions + (realtime ?
+      '\n用户明确要求启动 SkyDive 时直接调用 cua_flow({op:"skydive"}) 一次。由用户在顶部浮窗选择语音、屏幕和操作权限。' : '') },
     description: '电脑操作。后台执行传 mode="background"，省略只预览。已知标签的菜单、表单、开关或文档修改优先一次 apply。多个同类菜单用 apply 的 items。需动态读取时一次 task 传完整 goal。工具自动观察、执行、回读。Use act for a fixed plan. Never supply both plan and goal.',
     async execute(args, exec) {
       const { agent } = exec
@@ -171,10 +172,12 @@ export function apply(ctx, config = {}) {
       }
       const request = args
       args = compile(request)
-      const duplex = realtime && operation === 'realtime'
+      const globalBar = realtime && operation === 'skydive'
+      if (globalBar && Object.keys(args).length !== 1) throw new Error('SkyDive accepts no preset permissions or target')
+      const duplex = globalBar || (realtime && operation === 'realtime')
       const panel = duplex || (voice && operation === 'voice')
       if (!panel) validate(args)
-      if (exec.parent && ctx.tools.get('run_code', agent)) {
+      if (!globalBar && exec.parent && ctx.tools.get('run_code', agent)) {
         if (panel) throw new Error('Use the voice panel from the standard preset')
         const url = JSON.stringify(new URL('./ptc.js', import.meta.url).href)
         return { status: 'ptc', instruction: 'Initialize once in run_code, then call await flow(args). No input was dispatched.',
@@ -207,9 +210,13 @@ export function apply(ctx, config = {}) {
         snapshots.set(agent, driver.snapshot)
         if (duplex) {
           entry.promise = Promise.all([import('./realtime/session.js'), import('./realtime/window.js')])
-            .then(([{ realtimeSession }, { windowDriver }]) => {
+            .then(async ([{ realtimeSession }, { windowDriver }]) => {
               const capture = (ref, signal) => ctx.get('attachments').readImage(ref, signal)
-              return realtimeSession(args, windowDriver(driver, capture), signal, stats)
+              const window = windowDriver(driver, capture)
+              if (!globalBar) return realtimeSession(args, window, signal, stats)
+              const { hostedClient } = await import('./client/hosted.js')
+              return realtimeSession({ op: 'realtime', app: 'SkyDive', windowId: 'screen' }, window, signal, stats,
+                { standalone: true, hosted: true, createClient: hostedClient(ctx, exec, driver) })
             })
         } else entry.promise = panel
           ? import('./voice/session.js').then(mod => mod.voiceSession(args, driver, signal, stats))

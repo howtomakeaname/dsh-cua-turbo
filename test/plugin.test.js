@@ -244,6 +244,8 @@ test('cloud voice requires its own opt-in and rejects model-provided connection 
     const h = harness({ config })
     const ops = h.tool.parameters.properties.op.enum
     assert.equal(ops.includes('realtime'), config.realtime === true && process.platform === 'darwin')
+    assert.equal(ops.includes('skydive'), config.realtime === true && process.platform === 'darwin')
+    await assert.rejects(h.call({ op: 'skydive', mode: 'background' }), /no preset|Invalid operation/)
     assert.equal(ops.includes('voice'), config.voice === true && process.platform === 'darwin')
     await assert.rejects(h.call({ op: 'realtime', app: 'Fixture', windowId: 'main', url: 'invalid' }),
       /Voice requires|Invalid operation/)
