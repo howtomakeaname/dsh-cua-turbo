@@ -1,0 +1,79 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, writeFile, rm, chmod, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { apiKey, createSession, connectSeed, toolResults } from '../src/realtime/seed.js'
+
+test('credentials stay out of operations and must be private, regular files', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'skydive-key-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const dir = join(home, '.dsh'), path = join(dir, 'seed-realtime.key')
+  await mkdir(dir)
+  await assert.rejects(apiKey({}, home), /create/)
+  await symlink('missing', path)
+  await assert.rejects(apiKey({}, home))
+  await rm(path)
+  await writeFile(path, 'sample\n', { mode: 0o600 })
+  assert.equal(await apiKey({}, home), 'sample')
+  await chmod(path, 0o644)
+  await assert.rejects(apiKey({}, home), /owner-only/)
+  assert.equal(await apiKey({ DSH_SKYDIVE_SEED_API_KEY: 'example' }, home), 'example')
+  await assert.rejects(apiKey({ DSH_SKYDIVE_SEED_API_KEY: 'x\ny' }, home), /format/)
+})
+
+function session() {
+  let socket
+  const sent = [], events = [], errors = [], controller = new AbortController()
+  class Socket extends EventTarget {
+    constructor(url, { headers }) {
+      super()
+      assert.equal(url, 'wss://openspeech.bytedance.com/api/v3/realtime')
+      assert.equal(headers['X-Api-Key'], 'private')
+      socket = this
+      this.readyState = 1
+      this.bufferedAmount = 0
+    }
+    send(data) { sent.push(JSON.parse(data)) }
+    close() { this.readyState = 3; this.dispatchEvent(new Event('close')) }
+    receive(type, body) {
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type, ...body }) }))
+    }
+  }
+  const client = connectSeed({ key: 'private', signal: controller.signal, initial: createSession('test', []),
+    onEvent: e => events.push(e), onFailure: e => errors.push(e.message) }, Socket)
+  socket.dispatchEvent(new Event('open'))
+  return { client, socket, sent, events, errors, controller }
+}
+
+test('wait for acknowledgement, bound image rate independently of PCM and ignore late events', () => {
+  const { client, socket, sent, events, errors, controller } = session()
+  const audio = Buffer.alloc(640).toString('base64')
+  client.audio(audio)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].extension.video.frame_rate, 2)
+  socket.receive('session.created')
+  assert.ok(client.image('/9j/'))
+  assert.equal(client.image('/9j/'), false)
+  client.audio(audio)
+  controller.abort()
+  socket.receive('response.created')
+  socket.receive('session.closed')
+  client.audio(audio)
+  assert.deepEqual(sent.map(e => e.type), ['session.create','input_image_buffer.append','input_audio_buffer.append','session.close'])
+  assert.equal(events.length, 1)
+  assert.equal(socket.readyState, 3)
+  assert.deepEqual(errors, [])
+  assert.ok(!JSON.stringify(sent).includes('private'))
+})
+
+test('batch results use original IDs and vendor errors never echo input', () => {
+  const response = toolResults([{ id: 'a', result: { status: 'ok' } }, { id: 'b', result: { status: 'blocked' } }])
+  assert.equal(response.type, 'conversation.item.create')
+  assert.deepEqual(response.items.map(r => [r.call_id, r.role, JSON.parse(r.content[0].text).status]),
+    [['a','tool','ok'], ['b','tool','blocked']])
+  const { socket, errors } = session()
+  socket.receive('error', { error: { message: 'private', code: 401 } })
+  socket.close()
+  assert.deepEqual(errors, ['Seed service error 401'])
+})
