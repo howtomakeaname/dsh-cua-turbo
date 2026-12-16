@@ -101,6 +101,12 @@ async function trial(name, i) {
         desk.handle({ event: 'approval', id: e.approval, allow: index >= 0 ? 'yes' : 'no', choice: String(index) })
       } else if (e.approval) {
         const subject = e.detail.split('\n')[0]
+        if (subject.startsWith('语音中包含限制条件')) {
+          const allowed = name === 'audit' && e.detail.endsWith(events.findLast(x => x.event === 'asr')?.text)
+          mark('review', { allowed })
+          desk.handle({ event: 'approval', id: e.approval, allow: allowed ? 'yes' : 'no' })
+          return
+        }
         const allowed = (targets.includes(subject) || Object.values(apps).some(app => app.name === subject)) && !Object.values(apps).some(a => !existsSync(a.profile))
         mark('approval', { allowed })
         desk.handle({ event: 'approval', id: e.approval, allow: allowed ? 'yes' : 'no' })

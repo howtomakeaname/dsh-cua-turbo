@@ -125,6 +125,14 @@ export function createDesktop(notify, lifetime, { start = startBackend, open = l
     update({ task: '正在执行', result: '', running: 'yes' })
     try {
       signal.throwIfAborted()
+      if (args.review) {
+        if (!['task', 'window'].includes(kind) || !transcript ||
+            !await approve('语音中包含限制条件。确认按以下完整要求执行？\n' + transcript)) {
+          update({ task: '未确认 · 未操作' })
+          return { status: 'interrupted' }
+        }
+        signal.throwIfAborted()
+      }
       if (kind === 'open') {
         await launch()
         status = 'dispatched'

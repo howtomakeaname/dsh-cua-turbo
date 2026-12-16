@@ -26,7 +26,7 @@ const screenTools = {
 const clientTools = {
   open_app: ['仅启动或激活一个本机应用。传应用名。', object({ app: text }, ['app'])],
   web_search: ['在公开网络搜索，整理链接草稿。即使用户也要求转发结果，仍用此工具。query 仅填公开检索关键词，app 可选，填用户指定的浏览器名。', object({ query: text, app: text }, ['query'])],
-  computer_use: ['本机执行整段语音任务。单个应用内的操作传 app 应用名称以直接流式执行。跨应用或不清楚时留空。', object({ app: text })],
+  computer_use: ['实际操作电脑，执行完整的多步请求，包括跨窗口读取、比较、按条件批量修改、保存和复核。多窗口直接调用并传 {}，仅限一个应用窗口时可给 app 名。操作限制由本机随完整语音一起接收。', object({ app: text })],
   ...screenTools,
 }
 const tools = {
@@ -113,7 +113,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
   let revision = 1, active, heard = false, paused = false
   let utterance, invalidated = false, waiting, interruptedWait, previous, handled = false, local = false
   let candidate, navigationStatus
-  let transcript, opened, partial, prior, speechAt, finalAt, follow
+  let transcript, opened, partial, prior, speechAt, finalAt, follow, constrained
   const seen = new Set(), turns = [], start = performance.now()
   const definitions = () => Object.entries(available).map(([name, [description, parameters]]) => ({
     type: 'function', name: name + '_' + revision, description, parameters,
@@ -150,10 +150,18 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     candidate = navigationStatus = undefined
     transcript = opened = partial = prior = finalAt = follow = undefined
     speechAt = performance.now()
-    handled = local = false
+    handled = local = constrained = false
     invalidated = false
     heard = true
     utterance = new AbortController()
+  }
+  // A negative clause may constrain just one part of a longer request.
+  // Stop all shortcuts. Only a fresh desktop call reviewed in full locally
+  // may proceed, and never if another action has already started.
+  function constrain() {
+    if (constrained) return
+    if (active || handled || opened || !screen?.task) return interrupt()
+    constrained = true
   }
   function hypothesis(text) {
     if (!screen?.task || !utterance || invalidated || paused || !heard || typeof text !== 'string') return
@@ -263,6 +271,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
         const tool = definitions().find(t => t.name === payload.name)
         if (!tool) continue
         const name = tool.name.replace(/_\d+$/, '')
+        if (constrained && name !== 'computer_use') continue
         let args
         try { args = request(target, name, payload.arguments, available) } catch { continue }
         // A late model call can repeat the local navigation with a new ID,
@@ -299,7 +308,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
             if (!early && !transcript) throw new Error('Missing final user request')
             current.commitWaitMs = performance.now() - start - offset
             current.earlyLaunch = Number(early)
-            output = await screen.task({ ...args, transcript, opened }, combined, current)
+            output = await screen.task({ ...args, transcript, opened, ...(constrained && { review: true }) }, combined, current)
             if (name === 'open_app' && output.status === 'dispatched' && !combined.aborted) {
               opened = args.app
               handled = false
@@ -337,5 +346,5 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     }
     if (remote && results.length && !signal.aborted) send(toolResults(results))
   }
-  return { definitions, accept, earlyNavigation, speech, hypothesis, committed, correction, interrupt, pause, turns, get busy() { return !!active } }
+  return { definitions, accept, earlyNavigation, speech, hypothesis, committed, correction, interrupt, constrain, pause, turns, get busy() { return !!active } }
 }
