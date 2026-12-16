@@ -26,6 +26,15 @@ test('coordinates, modifiers, literal data, full-plan validation', () => {
   }
 })
 
+test('set-json decodes exactly one single-line value while ordinary set preserves quotes', () => {
+  assert.equal(command('set 2 "Blue River"').text, '"Blue River"')
+  assert.equal(command('set-json 2 "Blue River"').text, 'Blue River')
+  assert.equal(command('set-json [2] " \\"Blue\\" "').text, ' "Blue" ')
+  for (const value of ['""', 'null', '12', '[]', 'a', '"a\\nb"', '"x\\u0000"', '"x" "y"']) {
+    assert.throws(() => command('set-json 2 ' + value))
+  }
+})
+
 test('common key aliases from models map to direction keys', () => {
   for (const line of ['Left', 'key Left', 'press ArrowLeft', 'pressKey arrowleft']) {
     assert.deepEqual(command(line), { op: 'key', key: 'left', mods: [] }, line)

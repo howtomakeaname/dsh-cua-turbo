@@ -86,8 +86,30 @@ export function rebind(step, original, latest) {
   return { ...step, id: current.id }
 }
 
+// Some search dialogs expose an unnamed focused editor. Bind only within
+// the same window, role and ID. A substring or a nearby label is insufficient.
+function focusedEditor(view, id) {
+  if (view.incomplete || view.secureFocus) return
+  const row = view.elements.get(id)
+  const match = /^\s*-?\s*\[[\w.:-]+\] AX(TextArea|TextField)\s+([\w.= -]+?)\s+=\s+("(?:[^"\\]|\\.)*")(?=\s|$)/u.exec(row)
+  if (!match || !/\bfocused\b/.test(match[2]) || !/\bvalueWritable=true\b/.test(match[2]) || /\bdisabled\b/.test(match[2])) return
+  try { return { role: match[1], value: JSON.parse(match[3]) } } catch { return }
+}
+
 export function postcondition(step, view, id) {
   const item = describe(view.elements.get(id))
+  if (step.op === 'set' && step.jsonValue && !item) {
+    const before = focusedEditor(view, id)
+    if (!before) return
+    return next => {
+      const after = focusedEditor(next, id)
+      if (next.focused !== view.focused || after?.role !== before.role) return false
+      if (after.value === step.text) return true
+      // Rich search editors may surround a single line with empty blocks
+      // and zero-width caret markers. Never trim visible whitespace or quotes.
+      return after.role === 'TextArea' && after.value === '\u200b\n\n' + step.text + '\u200b\n'
+    }
+  }
   if (!item || !unique(view, item.name, [item.role])) return
   let value
   if (step.op === 'set' && ['TextField', 'TextArea'].includes(item.role)) value = step.text

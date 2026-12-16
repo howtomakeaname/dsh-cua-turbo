@@ -25,6 +25,27 @@ function form({ saved = true } = {}) {
   return d
 }
 
+test('focused search readback rejects quoted, appended or unfocused values before later input', async () => {
+  const field = (value, focus) => '- [4] AXTextArea ' + focus + ' valueWritable=true = ' + JSON.stringify(value)
+  for (const [value, focused, good] of [['Blue', true, true], ['\u200b\n\nBlue\u200b\n', true, true],
+    ['"Blue"', true, false], ['\u200b\n\n"Blue"\u200b\n', true, false], ['OldBlue', true, false],
+    ['Blue ', true, false], ['Blue', false, false]]) {
+    const d = fixture()
+    d.tree = field('', 'focused')
+    const call = d.call
+    d.call = (method, params, signal) => {
+      if (method === 'setValue') {
+        assert.equal(params.value, 'Blue')
+        d.tree = field(value, focused ? 'focused' : '') + '\n- [9] AXStaticText = "Blue"'
+      }
+      return call(method, params, signal)
+    }
+    const result = await execute(d, { plan: 'set-json 4 "Blue"\nkey left', until: undefined })
+    assert.equal(result.status, good ? 'dispatched' : 'value-mismatch')
+    assert.equal(d.calls.some(c => c.method === 'pressKey'), good)
+  }
+})
+
 test('named edits read back each value, skip satisfied checks and use fresh snapshot IDs', async () => {
   const d = form()
   const r = await execute(d, { plan: 'uncheck Notes\nfill Title = Gold = 4\ncheck Notes\nfind Save' })

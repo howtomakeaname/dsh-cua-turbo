@@ -86,6 +86,7 @@ paste 一段文本
 paste-json "第一行\n第二行"
 replace-lines [["Owner: Sam","Owner: Mira"]]
 set 5 新值
+set-json 5 "Blue River"
 select 5 选中内容
 key cmd+shift+t
 show
@@ -95,6 +96,7 @@ expect 结果
 ```
 
 - `refresh` 和 `done` 只能用作一轮计划的最后一行。前者请求下一次观察，后者请求结束并核验。
+- `set` 按原样输入，包括引号和空格。`set-json` 接受一个非空的单行 JSON 字符串，示例写入的值为 `Blue River`，不含外层引号。独立客户端会拦截外层带双引号的普通 `set` 计划，提示模型改用 `set-json`。
 - `find` 在完整树里定位并触发默认动作。唯一的片段匹配可以执行。命中多行时，只有各候选的标题都能识别且其中恰好一个标题完全匹配才可执行。仅查询时用 `observe.query`。有歧义时使用最新观察中的方括号 ID。
 - 鼠标坐标是相对窗口的 0–999 整数，原点在左上。滚动每次 1–10 行。按住和等待每次最多 2000 ms。输入后需要新的控件编号或点击位置时，重新观察。
 - `key` 接受 `left`/`right`/`up`/`down` 等方向键名，也接受 `ArrowLeft` 等写法和 `press`/`pressKey` 指令别名，方便网页游戏里的方向键计划。
