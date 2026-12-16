@@ -355,3 +355,23 @@ test('hosted screen clicks require DSH approval and one exact on-screen window',
   assert.deepEqual(d.calls.find(c => c.method === 'click').params,
     { appHandle: 'app', windowId: 'main', x: 500, y: 250, relative: true })
 })
+
+test('an unconfigured standalone panel can finish or type but cannot start sharing', async () => {
+  for (const event of ['finish', 'start']) {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), kill() { this.stdout.end() },
+    })
+    const ui = []
+    child.stdin.on('data', chunk => {
+      ui.push(JSON.parse(chunk))
+      packet(child, event)
+    })
+    const result = realtimeSession(target, null, AbortSignal.timeout(2000), metrics(), {
+      standalone: true, open: async () => child, provider: null,
+    })
+    if (event === 'finish') assert.equal((await result).images, 0)
+    else await assert.rejects(result, /No realtime provider/)
+    assert.equal(ui.length, 1)
+    assert.equal(ui[0].providerID, undefined)
+  }
+})

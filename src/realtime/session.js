@@ -195,7 +195,8 @@ async function openPanel(signal, standalone) {
 export async function realtimeSession(args, driver, signal, stats,
   { open = openPanel, provider, standalone = false, hosted = false, createClient } = {}) {
   validateRealtime(args)
-  provider ??= await resolveProvider()
+  if (provider === undefined) provider = await resolveProvider()
+  if (!provider && !standalone) throw new Error('Choose a realtime provider in ~/.dsh/skydive-realtime.json')
   signal.throwIfAborted()
   const start = performance.now()
   const target = { app: args.app, windowId: args.windowId, mode: args.mode ?? 'preview' }
@@ -270,6 +271,7 @@ export async function realtimeSession(args, driver, signal, stats,
     }, delay)
   }
   async function begin({ earlyButton, video, clicks, voice, scope }) {
+    if (!provider) throw new Error('No realtime provider selected')
     display = video === 'display'
     crossApp = (hosted || !standalone) && clicks === 'yes'
     if ((standalone && (!display || earlyButton)) ||
@@ -331,9 +333,10 @@ export async function realtimeSession(args, driver, signal, stats,
   let setup
   try {
     combined.throwIfAborted()
-    notify({ ...target, ...(hosted && { hosted: 'yes' }), provider: provider.label,
-      providerID: provider.id, voices: JSON.stringify(provider.voices) })
-    for await (const line of lines) {
+    const messages = lines[Symbol.asyncIterator]()
+    notify({ ...target, ...(hosted && { hosted: 'yes' }), provider: provider?.label,
+      providerID: provider?.id, voices: JSON.stringify(provider?.voices ?? []) })
+    for await (const line of messages) {
       if (combined.aborted) break
       if (line.length > 1000000) throw new Error('Invalid panel message')
       let msg

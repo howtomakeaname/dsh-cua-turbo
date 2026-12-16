@@ -323,7 +323,20 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         screen.ended = { [weak self] in self?.finish() }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(finish),
             name: NSWorkspace.screensDidSleepNotification, object: nil)
-        if standalone { showBar(); return }
+        if standalone {
+            if info["providerID"] == nil {
+                detail.stringValue = "尚未选择全双工模型。请配置 ~/.dsh/skydive-realtime.json 后重新打开。\n仍可在下方输入文字任务。"
+                user.stringValue = "麦克风与屏幕共享未开启"
+                answer.stringValue = ""
+                status.stringValue = "仅文字任务"
+                activity.stringValue = ""
+                toggle.title = "未配置语音服务"
+                for button in [toggle, clicks, share] { button.isEnabled = false }
+                scope.isEnabled = false
+            }
+            showBar()
+            return
+        }
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { privateSetting } from './settings.js'
 import { connectSocket } from './socket.js'
 
 const defaultModel = '1.3.0.0'
@@ -11,16 +9,8 @@ const endpoint = 'wss://openspeech.bytedance.com/api/v3/realtime'
 export async function apiKey(env = process.env, home = homedir()) {
   let key = env.DSH_SKYDIVE_SEED_API_KEY
   if (!key) {
-    const file = await open(join(home, '.dsh', 'seed-realtime.key'),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null)
-    if (!file) throw new Error('Set DSH_SKYDIVE_SEED_API_KEY or create ~/.dsh/seed-realtime.key (0600)')
-    try {
-      const stat = await file.stat()
-      if (!stat.isFile() || stat.uid !== process.getuid() || stat.mode & 0o077 || stat.size > 4096) {
-        throw new Error('Expected an owner-only Seed API key file (chmod 600)')
-      }
-      key = await file.readFile('utf8')
-    } finally { await file.close() }
+    key = await privateSetting(home, 'seed-realtime.key')
+    if (!key) throw new Error('Set DSH_SKYDIVE_SEED_API_KEY or create ~/.dsh/seed-realtime.key (0600)')
   }
   if (!/^[!-~]{1,4096}$/.test(key.trim())) throw new Error('Invalid Seed API key format')
   return key.trim()
@@ -104,9 +94,9 @@ export function connectSeed({ key, model = defaultModel, ...session }, Socket) {
   }, Socket)
 }
 
-export function seedProvider({ model } = {}) {
+export function seedProvider({ model } = {}, env, home) {
   return {
-    id: 'seed', label: 'SeedRealtime', voices: voiceOptions, lookup: apiKey,
+    id: 'seed', label: 'SeedRealtime', voices: voiceOptions, lookup: () => apiKey(env, home),
     connect: (options, Socket) => connectSeed({ ...options, model }, Socket),
   }
 }
