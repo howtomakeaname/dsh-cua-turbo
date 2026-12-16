@@ -155,3 +155,47 @@ test('a full document pair is positional, with exact selected text and a verifie
     assert.throws(() => compile({ ...request, replacements }))
   }
 })
+
+test('clipboard preflight recovery types a verified selection once and saves only exact text', async () => {
+  for (const scenario of ['ready', 'changed', 'timeout', 'partial', 'unsupported', 'cancel', 'ignored']) {
+    const d = fixture()
+    const controller = new AbortController()
+    const tree = s => '- [1] AXTextArea focused valueWritable=true = ' + JSON.stringify(s) +
+      ' selection=[0,' + s.length + '] selectedText=' + JSON.stringify(s)
+    d.tree = tree('Title\nOld\nBottom')
+    if (scenario === 'unsupported') d.caps.methods = d.caps.methods.filter(x => x !== 'typeText')
+    const forward = d.call, attempts = []
+    d.call = async (method, params, signal) => {
+      if (method === 'pressKey') attempts.push(params.key)
+      if (method === 'paste') {
+        attempts.push('paste')
+        if (scenario === 'timeout') throw new Error('Timeout')
+        if (scenario === 'partial') throw new Error('CLIPBOARD_UNAVAILABLE: clipboard restore failed')
+        if (scenario === 'changed') d.tree = tree('Title\nConcurrent\nBottom')
+        if (scenario === 'cancel') controller.abort()
+        throw new Error('ToolCallError: CLIPBOARD_UNAVAILABLE: Existing clipboard formats could not be preserved')
+      }
+      if (method === 'typeText') {
+        attempts.push('type')
+        assert.equal(params.text, 'Title\nNew\nBottom')
+        assert.ok(!params.useSystemInput)
+        if (scenario !== 'ignored') d.tree = tree(params.text)
+      }
+      return forward(method, params, signal)
+    }
+    const result = run(compile({ ...request, replacements: [['Old','New']] }), d, controller.signal)
+    if (scenario === 'ready') {
+      const r = await result
+      assert.equal(r.saveReadback, 'unchanged-after-shortcut')
+      assert.equal(r.metrics.dispatched, 3)
+      assert.equal(r.trace[1].op, 'type')
+      assert.deepEqual(attempts, ['a', 'paste', 'type', 's'])
+    } else if (scenario === 'ignored') {
+      assert.equal((await result).status, 'value-mismatch')
+      assert.deepEqual(attempts, ['a', 'paste', 'type'])
+    } else {
+      await assert.rejects(result)
+      assert.deepEqual(attempts, ['a', 'paste'])
+    }
+  }
+})

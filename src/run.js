@@ -360,7 +360,24 @@ export async function run(args, driver, signal, stats = metrics()) {
       const verify = edit?.verify ?? ((named || !steps || step.op === 'set') &&
         params.elementId && postcondition(step, surface.view, params.elementId))
       independent &&= !edit && !!verify
-      const response = await call(method, params)
+      let response, typed = false
+      try {
+        response = await call(method, params)
+      } catch (error) {
+        // A clipboard preflight failure precedes the paste. Only a complete,
+        // approved paragraph replacement has an independently checked selection.
+        // Never retry a timeout, partial input or unknown clipboard failure.
+        if (!edit || method !== 'paste' || mode !== 'background' ||
+            !target.caps.methods.includes('typeText') ||
+            !/\bCLIPBOARD_UNAVAILABLE: Existing clipboard formats could not be preserved\b/.test(error?.message)) {
+          throw error
+        }
+        signal.throwIfAborted()
+        await surface.verifyUnchanged()
+        const retry = resolve({ op: 'type', text: edit.text }, surface.view, target, mode)
+        response = await call(retry.op.method, retry.op.params)
+        typed = true
+      }
       stats.inputMs += now() - sent
       if (response?.dispatched !== true) throw new Error('Input was not dispatched')
       if (save && !args.query && !surface.view.secureFocus) {
@@ -370,7 +387,7 @@ export async function run(args, driver, signal, stats = metrics()) {
       stats.dispatched++
       surface.dirty = true
       acted = true
-      trace.push({ op: step.op, ms: Math.round((now() - sent) * 100) / 100 })
+      trace.push({ op: typed ? 'type' : step.op, ms: Math.round((now() - sent) * 100) / 100 })
       if (cellClick && !satisfies(await surface.read(), 'activeCell=' + item.name)) return result('selection-mismatch')
       if (closing) {
         const matches = view => dialogClosed(view, closing.name, closing.receipt, dialog.menu)
