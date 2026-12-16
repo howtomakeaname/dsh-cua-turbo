@@ -118,3 +118,26 @@ test('a complete navigation call may open a visible view before the utterance en
   await actions.accept([item('open', { button: '查看详情' })])
   assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 1)
 })
+
+test('a completed correction can replace only the exact interrupted wait once', async () => {
+  const { actions, driver, sent } = setup()
+  driver.tree = '- AXButton disabled "草稿"\n- [2] AXButton "归档"'
+  const text = '改一下，不要点草稿了，直接点归档。'
+  actions.speech()
+  actions.committed()
+  assert.equal(actions.correction(text), undefined)
+  const waiting = actions.accept([item('1', { until: '草稿可用' }, 'wait_1')])
+  actions.interrupt()
+  actions.speech()
+  await waiting
+  actions.committed()
+  for (const wrong of ['直接点归档', '不要点别的，直接点归档', text + '先等等', '别点草稿，点草稿']) {
+    assert.equal(actions.correction(wrong), undefined)
+  }
+  await actions.correction(text)
+  assert.equal(actions.turns.at(-1).source, 'local-correction')
+  assert.equal(actions.correction(text), undefined)
+  await actions.accept([item('2', { button: '归档' }, 'apply_2')])
+  assert.deepEqual(status(sent.at(-1)), ['interrupted'])
+  assert.equal(driver.calls.filter(c => c.method === 'invoke').length, 1)
+})

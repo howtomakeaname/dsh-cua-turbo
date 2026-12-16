@@ -56,8 +56,8 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
         let title = NSTextField(labelWithString: (info["app"] ?? "") + "    /    窗口 " + (info["windowId"] ?? ""))
         title.font = .boldSystemFont(ofSize: 15)
         title.lineBreakMode = .byTruncatingMiddle
-        detail.stringValue = "开始后将麦克风和所选窗口画面发送给豆包，按时长计费。\n" +
-          (live ? "允许按语音指令操作此窗口。已执行的动作无法自动撤销。" : "仅预览，不执行操作。") +
+        detail.stringValue = "麦克风、窗口图像和控件文字将发至豆包，按时长计费。\n" +
+          (live ? "允许语音操作及本地改口切换按钮。操作无法自动撤销。" : "仅预览，不执行操作。") +
           "\n接管会暂停操作，仍在共享。结束会话可停止共享。"
         detail.textColor = .secondaryLabelColor
         status.stringValue = "尚未连接"

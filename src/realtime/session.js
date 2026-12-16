@@ -20,11 +20,15 @@ export function validateRealtime(args) {
   validateVoice({ ...args, op: 'voice' })
 }
 
-// Keep playback and local cancellation independent. ASR can disarm an action
-// but cannot produce one. Only a complete, validated function call can do so.
+// Partial transcripts can stop work, never start it. Only a final explicit
+// substitution for a canceled wait can take the local button path.
 export function conversation({ target, driver, signal, stats, send, notify, fail }) {
   let playing = false, paused = false, answer = '', user = ''
   const pending = new Set()
+  function track(job) {
+    pending.add(job)
+    job.catch(fail).finally(() => pending.delete(job))
+  }
   const actions = createActions({ target, signal, stats, send,
     execute: (args, signal, current) => driver.execute(args, signal, current),
     feedback: state => notify({ status: labels[state] ?? '请核对窗口状态' }),
@@ -53,7 +57,16 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
           event.text || event.transcript ? caption(event) : (user + caption(event)).slice(-400)
         notify({ user })
         if (stopWords.test(user.trim())) takeover(true)
-        if (event.type.endsWith('completed')) actions.committed()
+        if (event.type.endsWith('completed')) {
+          actions.committed()
+          const final = event.transcript ?? event.text
+          const correction = typeof final === 'string' && actions.correction(final)
+          if (correction) {
+            playing = false
+            notify({ flush: 'yes', answer: '按改口后的完整指令核对按钮' })
+            track(correction)
+          }
+        }
         break
       case 'response.created':
         playing = !paused
@@ -76,9 +89,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         break
       }
       case 'response.function_call_arguments.done': {
-        const job = actions.accept(Array.isArray(event.items) ? event.items : [event.items])
-        pending.add(job)
-        job.catch(fail).finally(() => pending.delete(job))
+        track(actions.accept(Array.isArray(event.items) ? event.items : [event.items]))
         break
       }
     }

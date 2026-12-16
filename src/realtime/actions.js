@@ -61,7 +61,7 @@ function request(target, name, raw) {
 
 export function createActions({ target, signal, execute, send, feedback, stats }) {
   let revision = 1, active, heard = false, paused = false
-  let utterance, invalidated = false
+  let utterance, invalidated = false, waiting, interruptedWait, previous, handled = false, local = false
   const seen = new Set(), turns = [], start = performance.now()
   const definitions = () => Object.entries(tools).map(([name, [description, parameters]]) => ({
     type: 'function', name: name + '_' + revision, description, parameters,
@@ -69,6 +69,7 @@ export function createActions({ target, signal, execute, send, feedback, stats }
   // The wire protocol doesn't guarantee a response ID on calls. Rotate tool
   // names on handoff so even a never-before-seen, delayed call stays stale.
   function interrupt() {
+    if (active && waiting) interruptedWait = waiting
     active?.abort()
     revision++
     invalidated = true
@@ -83,12 +84,16 @@ export function createActions({ target, signal, execute, send, feedback, stats }
     paused = value
     heard = false
     interrupt()
+    previous = interruptedWait = undefined
   }
   function speech() {
     if (paused) return
     // A previous call may still be in flight on the network even when the
     // local driver is idle. Revoke its tool names before accepting new work.
     if (!invalidated && (heard || active)) interrupt()
+    previous = interruptedWait
+    interruptedWait = undefined
+    handled = local = false
     invalidated = false
     heard = true
     utterance = new AbortController()
@@ -104,7 +109,19 @@ export function createActions({ target, signal, execute, send, feedback, stats }
     await once(gate.signal, 'abort', { signal: AbortSignal.any([signal, timeout]) })
     signal.throwIfAborted()
   }
-  async function accept(items) {
+  // A completed, explicit substitution after an interrupted wait can be
+  // resolved locally. Never infer a positive command from a partial caption,
+  // an arbitrary sentence or a different old target.
+  function correction(transcript) {
+    if (!previous || active || !heard || invalidated || paused || handled || local || signal.aborted) return
+    const match = /^(?:改一下[，, ]*)?(?:不要|别)(?:再)?点击?\s*([\p{L}\p{N}]{1,32}?)了?[，, ]+(?:直接|改为|改成|改)?点击?\s*([\p{L}\p{N}]{1,32})[。.!！]?$/u.exec(transcript.trim())
+    if (!match || match[1] === match[2] ||
+        ![match[1], match[1] + '可用', match[1] + '已就绪'].includes(previous)) return
+    local = true
+    return accept([{ call_id: 'local-' + revision, name: 'apply_' + revision,
+      arguments: JSON.stringify({ button: match[2] }) }], true)
+  }
+  async function accept(items, corrected = false) {
     if (signal.aborted) return
     if (!Array.isArray(items) || !items.length || items.length > 12 || items.some(item =>
       typeof item?.call_id !== 'string' || !item.call_id || item.call_id.length > 256)) throw new Error('Invalid tool call IDs')
@@ -121,7 +138,7 @@ export function createActions({ target, signal, execute, send, feedback, stats }
         seen.add(id)
         const result = { status: 'rejected' }
         results.push({ id, result })
-        if (combined.aborted || paused || !heard || invalidated || epoch !== revision || busy) {
+        if (combined.aborted || paused || !heard || invalidated || epoch !== revision || busy || (local && !corrected)) {
           result.status = busy ? 'busy' : 'interrupted'
           continue
         }
@@ -131,6 +148,8 @@ export function createActions({ target, signal, execute, send, feedback, stats }
         const name = tool.name.split('_')[0]
         let args
         try { args = request(target, name, payload.arguments) } catch { continue }
+        if (args.op === 'act') handled = true
+        waiting = name === 'wait' ? args.until : undefined
         const current = metrics(), offset = performance.now() - start
         feedback(name)
         try {
@@ -146,6 +165,8 @@ export function createActions({ target, signal, execute, send, feedback, stats }
           result.visible = output.tree?.slice(0, 1800)
         } catch {
           result.status = combined.aborted ? 'interrupted' : 'failed-check-window'
+        } finally {
+          waiting = undefined
         }
         const elapsed = performance.now() - start - offset
         current.totalMs = elapsed
@@ -154,14 +175,14 @@ export function createActions({ target, signal, execute, send, feedback, stats }
             if (v != null) stats.firstInputMs ??= offset + v
           } else if (k !== 'totalMs') stats[k] = (stats[k] ?? 0) + v
         }
-        turns.push({ name, status: result.status, atMs: Math.round(offset), ...report(current) })
+        turns.push({ name, source: corrected ? 'local-correction' : 'seed', status: result.status, atMs: Math.round(offset), ...report(current) })
         if (!combined.aborted) feedback(result.status)
         if (!['matched', 'observed', 'dispatched', 'preview'].includes(result.status)) batch.abort()
       }
     } finally {
       if (active === batch) active = undefined
     }
-    if (results.length && !signal.aborted) send(toolResults(results))
+    if (!corrected && results.length && !signal.aborted) send(toolResults(results))
   }
-  return { definitions, accept, speech, committed, interrupt, pause, turns, get busy() { return !!active } }
+  return { definitions, accept, speech, committed, correction, interrupt, pause, turns, get busy() { return !!active } }
 }
