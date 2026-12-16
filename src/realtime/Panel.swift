@@ -206,6 +206,8 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             put(clicks, 20, 184, 206, 26)
             scope.addItems(withTitles: ["全局任务 · 跨应用", "单窗优先 · 快速操作"])
             scope.selectItem(at: hosted ? 1 : 0)
+            scope.target = self
+            scope.action = #selector(updateChoice)
             scope.setAccessibilityLabel("语音电脑任务模式")
             scope.toolTip = "全局任务可操作多个应用，每个应用仍需授权。单窗优先让已知应用直接执行。"
             put(scope, 242, 179, 192, 32)
@@ -323,6 +325,15 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             return
         }
         scope.isEnabled = clicks.state == .on
+        if connected {
+            guard !hosted else { return }
+            cancelPoint()
+            let mode = clicks.state == .off ? "off" : scope.indexOfSelectedItem == 0 ? "global" : "auto"
+            send(["event": "scope", "mode": mode])
+            window.title = "SkyDive   ·   整屏共享" + (clicks.state == .on ? "   ·   允许操作" : "")
+            setPaused(paused)
+            return
+        }
         toggle.title = clicks.state == .on ? "开始并允许操作" : "仅看屏和对话"
     }
 
@@ -489,6 +500,10 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             user.textColor = .labelColor
             answer.textColor = .labelColor
             audio.begin()
+            if standalone && !hosted {
+                clicks.isEnabled = true
+                scope.isEnabled = clicks.state == .on
+            }
             setPaused(false)
             if standalone { details(false) }
             if !audio.voiceProcessing {

@@ -151,6 +151,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
   }
   return {
     initial: createSession(prompt, actions.definitions(), voice), receive, takeover, turns: actions.turns,
+    get paused() { return paused },
     settle: () => Promise.allSettled([...pending]),
   }
 }
@@ -174,6 +175,8 @@ export async function realtimeSession(args, driver, signal, stats,
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   const desktop = standalone && createClient?.(notify, combined)
   let client, loop, failure, timer, encoding, capture, started = false, ready = false, finished = false
+  let switchMode, connection
+  const previousTurns = []
   let images = 0, audioPackets = 0, display = false, crossApp = false, pending, lastFrame = -Infinity
   async function click({ x, y }, signal, current) {
     signal.throwIfAborted()
@@ -243,8 +246,6 @@ export async function realtimeSession(args, driver, signal, stats,
         (crossApp && !hosted && (!display || target.mode !== 'background' || earlyButton))) {
       throw new Error('Invalid sharing mode')
     }
-    const screen = standalone || crossApp ? { enabled: clicks === 'yes', click, task: desktop?.run, follow: desktop?.follow,
-      globalTasks: !!desktop && scope === 'global', earlyOpen: !!desktop && clicks === 'yes' } : undefined
     if (earlyButton && (target.mode !== 'background' || !validNavigationButton(earlyButton))) {
       throw new Error('Choose a single navigation button or leave the early action blank')
     }
@@ -255,15 +256,40 @@ export async function realtimeSession(args, driver, signal, stats,
     if (b && [b.x, b.y, b.width, b.height].every(Number.isFinite)) {
       notify({ bounds: '{{' + b.x + ',' + b.y + '},{' + b.width + ',' + b.height + '}}' })
     }
-    loop = conversation({ target, driver, signal: combined, stats, notify, fail, earlyButton, screen, display, voice, send: e => client.send(e) })
-    client = connect({ key, initial: loop.initial, signal: combined, onFailure: fail, onEvent(event) {
-      if (combined.aborted) return
-      if (event.type === 'session.created') {
-        ready = true
-        notify({ ready: 'yes' })
-        schedule(0)
-      } else loop.receive(event)
-    } })
+    // Adding tools to an already listening, view-only session is unreliable.
+    // Keep the picker and audio devices, but never carry commands or tool IDs
+    // across a change of authority. Audio during the handshake is discarded.
+    switchMode = mode => {
+      const paused = loop?.paused
+      if (connection) {
+        connection.abort()
+        client.close()
+        previousTurns.push(...loop.turns)
+        lastFrame = -Infinity
+        notify({ flush: 'yes', status: '正在切换语音模式…', user: '', answer: '' })
+      }
+      connection = new AbortController()
+      const signal = AbortSignal.any([combined, connection.signal])
+      const enabled = mode !== 'off'
+      const screen = standalone || crossApp ? { enabled, click, task: desktop?.run, follow: desktop?.follow,
+        globalTasks: !!desktop && mode === 'global', earlyOpen: !!desktop && enabled } : undefined
+      loop = conversation({ target, driver, signal, stats, notify, fail, earlyButton, screen, display, voice,
+        send: e => { if (!signal.aborted) client.send(e) } })
+      const onFailure = error => { if (!signal.aborted) fail(error) }
+      client = connect({ key, initial: loop.initial, signal, onFailure, onEvent(event) {
+        if (signal.aborted) return
+        if (event.type !== 'session.created') return loop.receive(event)
+        if (ready) {
+          notify({ status: enabled ? '操作模式已切换，请说出新任务' : '仅看屏 · 语音操作已关闭' })
+        } else {
+          ready = true
+          notify({ ready: 'yes' })
+          schedule(0)
+        }
+      } })
+      if (paused) loop.takeover(true)
+    }
+    switchMode(clicks !== 'yes' ? 'off' : scope === 'global' ? 'global' : 'auto')
   }
   combined.addEventListener('abort', close, { once: true })
   child.once('error', fail)
@@ -285,7 +311,10 @@ export async function realtimeSession(args, driver, signal, stats,
         continue
       }
       if (!ready) throw new Error('Realtime session is not ready')
-      if (msg.event === 'pcm') {
+      if (msg.event === 'scope' && desktop && !hosted) {
+        if (!['off', 'global', 'auto'].includes(msg.mode)) throw new Error('Invalid voice scope')
+        switchMode(msg.mode)
+      } else if (msg.event === 'pcm') {
         client.audio(msg.data)
         audioPackets++
       } else if (msg.event === 'jpeg' && encoding) {
@@ -315,5 +344,6 @@ export async function realtimeSession(args, driver, signal, stats,
     await Promise.allSettled([setup, capture, loop?.settle()])
     stats.totalMs = performance.now() - start
   }
-  return { status: 'closed', video: display ? 'display' : 'window', images, audioPackets, turns: loop?.turns ?? [], metrics: report(stats) }
+  return { status: 'closed', video: display ? 'display' : 'window', images, audioPackets,
+    turns: previousTurns.concat(loop?.turns ?? []), metrics: report(stats) }
 }

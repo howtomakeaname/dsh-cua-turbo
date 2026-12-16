@@ -187,6 +187,55 @@ test('display sharing is local to the panel and preview cannot grant clicks', as
   await denied
 })
 
+test('standalone scope changes revoke old sessions and pending work, keeping the original capture', async () => {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), kill() { this.stdout.end() },
+  })
+  const emit = m => child.stdout.write(JSON.stringify(m) + '\n')
+  const connections = [], jobs = [], ui = []
+  child.stdin.on('data', chunk => ui.push(JSON.parse(chunk)))
+  const result = realtimeSession({ ...target, mode: 'preview' }, null, AbortSignal.timeout(4000), metrics(), {
+    standalone: true, open: async () => child, lookup: async () => 'private',
+    createClient: () => ({ handle() { return false }, async run(args, signal) {
+      jobs.push({ args, signal })
+      await once(signal, 'abort')
+      return { status: 'interrupted' }
+    } }),
+    connect(options) {
+      connections.push(options)
+      queueMicrotask(() => options.onEvent({ type: 'session.created' }))
+      return { close() {}, send() {} }
+    },
+  })
+  await once(child.stdin, 'data')
+  emit({ event: 'start', video: 'display', clicks: 'no' })
+  await once(child.stdin, 'data')
+  assert.deepEqual(connections[0].initial.session.tools, [])
+  emit({ event: 'scope', mode: 'global' })
+  await delay(5)
+  const request = ({ onEvent }) => {
+    onEvent({ type: heard })
+    onEvent({ type: 'conversation.item.input_audio_transcription.completed', transcript: '跨应用任务' })
+    onEvent({ type: 'response.function_call_arguments.done',
+      items: [{ name: 'computer_use_1', call_id: 'job', arguments: '{"app":"Safari"}' }] })
+  }
+  request(connections[1])
+  await delay(5)
+  assert.equal(jobs[0].args.kind, 'task')
+  emit({ event: 'scope', mode: 'off' })
+  await delay(5)
+  assert.ok(jobs[0].signal.aborted)
+  assert.deepEqual(connections[2].initial.session.tools, [])
+  request(connections[1])
+  connections[1].onFailure(new Error('late error'))
+  request(connections[2])
+  await delay(5)
+  assert.equal(jobs.length, 1)
+  assert.equal(ui.filter(m => m.ready).length, 1)
+  emit({ event: 'finish' })
+  await result
+})
+
 test('standalone visual clicks require consent, a current frame and a model call without waiting for captions', async () => {
   for (const clicks of ['yes', 'no']) {
     const child = Object.assign(new EventEmitter(), {
