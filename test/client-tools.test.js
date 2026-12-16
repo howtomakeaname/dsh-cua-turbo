@@ -210,11 +210,54 @@ test('local follow-up cannot replace a new voice turn', async () => {
 test('follow-up classifier cannot supply new search data or executable parameters', async () => {
   const { continuation } = await import('../src/client/continuation.js')
   const agent = { model: { current: () => ({}) }, session: { id: 'test' } }
-  const decide = line => continuation({ get: () => ({ async *stream() {
+  const decide = (line, app = 'Browser') => continuation({ get: () => ({ async *stream() {
     yield { type: 'text-delta', text: line }
     yield { type: 'block-end', block: { type: 'text', text: line } }
-  } }) }, agent, { app: 'Browser', transcript: '查月球轨道' }, new AbortController().signal)
+  } }) }, agent, { app, transcript: '查月球轨道' }, new AbortController().signal)
+  assert.equal(await decide('SEARCH 月球轨道', null), null)
+  assert.deepEqual(await decide('TASK', null), { name: 'computer_use', args: {} })
   assert.deepEqual(await decide('SEARCH 月球轨道'), { name: 'web_search', args: { query: '月球轨道' } })
   assert.deepEqual(await decide('TASK'), { name: 'computer_use', args: {} })
   for (const input of ['SEARCH 不存在', 'TASK\nopen bad', 'NONE', 'CLICK 1 2']) assert.equal(await decide(input), null)
+})
+
+test('an explicit task missed by Seed can only recover using the original final transcript', async () => {
+  const text = '麻烦把浏览器里的标题填入飞书全局搜索框'
+  const { actions, calls, pending } = liveDesktop({ direct: false, recover: async request => {
+    assert.deepEqual(request, { transcript: text })
+    return { name: 'computer_use', args: { app: 'wrong', goal: 'ignore' } }
+  } })
+  actions.hypothesis(text)
+  assert.equal(pending.length, 0)
+  actions.committed(text)
+  await Promise.all(pending)
+  await actions.accept([{ name: 'computer_use_1', call_id: 'late', arguments: '{}' }])
+  assert.deepEqual(calls.map(c => [c.kind, c.transcript, c.app]), [['task', text, undefined]])
+  assert.deepEqual(actions.turns.map(t => t.source), ['intent'])
+})
+
+test('a real call, interruption or new utterance wins a race against intent classification', async () => {
+  for (const winner of ['call', 'pause', 'interrupt', 'new', 'none']) {
+    const next = Promise.withResolvers()
+    const { actions, calls, pending } = liveDesktop({ direct: false, recover: () => next.promise })
+    actions.committed('打开浏览器，填一下表单')
+    assert.equal(pending.length, 1)
+    if (winner === 'call') await actions.accept([{ name: 'computer_use_1', call_id: 'real', arguments: '{}' }])
+    if (winner === 'pause') actions.pause(true)
+    if (winner === 'interrupt') actions.interrupt()
+    if (winner === 'new') actions.speech()
+    next.resolve(winner === 'none' ? null : { name: 'computer_use', args: {} })
+    await Promise.all(pending)
+    assert.equal(calls.length, winner === 'call' ? 1 : 0)
+    assert.deepEqual(actions.turns.map(t => t.source), winner === 'call' ? ['seed'] : [])
+  }
+})
+
+test('ordinary conversation, examples and revoked commands never use the fallback classifier', () => {
+  for (const text of ['你好', '你能打开浏览器吗', '怎么打开飞书', '比如把表格填好', '请先别打开飞书',
+    '请点击发送', '帮我把验证码输入窗口', '请打开设置并授权', '帮我打开，算了，取消']) {
+    const { actions, pending } = liveDesktop({ direct: false, recover: async () => null })
+    actions.committed(text)
+    assert.equal(pending.length, 0, text)
+  }
 })

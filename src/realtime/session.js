@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline'
 import { buildPanel } from '../voice/build.js'
 import { validateVoice } from '../voice/session.js'
 import { report } from '../run.js'
-import { createActions, instructions, validNavigationButton } from './actions.js'
+import { createActions, instructions, possibleRequest, validNavigationButton } from './actions.js'
 import { desktopReply } from './reply.js'
 import { apiKey, createSession, connectSeed, voiceOptions } from './seed.js'
 
@@ -43,7 +43,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
       '当前仅看屏，不能执行点击。可以告诉用户目标在哪里。',
   ].join('\n') : display ? instructions + ' 画面为用户选择的整个屏幕，只操作指定窗口。' : instructions
   let playing = false, paused = false, answer = '', user = '', retracted = false
-  let failedClick = false, reply, usedTool = false, finalSpeech = false
+  let failedClick = false, reply, usedTool = false, finalSpeech = false, operation = false
   const desktop = !!screen?.task
   function clearReply() {
     playing = false
@@ -62,7 +62,8 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         clearReply()
         const status = labels[state] ?? '请核对电脑操作回执'
         if (source) {
-          const origin = source === 'seed' ? 'Seed 工具请求' : source === 'direct' ? '语音直达' : '本机任务'
+          const origin = source === 'seed' ? 'Seed 工具请求' : source === 'direct' ? '语音直达' :
+            source === 'intent' ? 'DSH 识别到操作请求' : '本机任务'
           const activity = origin + ' · ' + state
           notify({ flush: 'yes', answer: '等待本机回执', status: activity, activity })
         } else notify({ answer: status, status })
@@ -90,7 +91,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
     switch (event.type) {
       case asr + 'started':
         user = ''
-        retracted = failedClick = usedTool = finalSpeech = false
+        retracted = failedClick = usedTool = finalSpeech = operation = false
         if (desktop) {
           clearReply()
           if (!paused) notify({ flush: 'yes', answer: '', activity: screen.enabled ? '正在听 · 尚无工具请求' : '仅看屏 · 未启用电脑工具' })
@@ -123,6 +124,8 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         if (event.type.endsWith('completed')) {
           const final = event.transcript ?? event.text
           finalSpeech = !!final
+          operation = desktop && possibleRequest(final)
+          if (operation) clearReply()
           actions.committed(final)
           reply?.check(finalSpeech)
           const correction = typeof final === 'string' && actions.correction(final)
@@ -134,7 +137,7 @@ export function conversation({ target, driver, signal, stats, send, notify, fail
         }
         break
       case 'response.created':
-        playing = !paused && !failedClick && !(desktop && usedTool) && !screen?.direct
+        playing = !paused && !failedClick && !operation && !(desktop && usedTool) && !screen?.direct
         reply = playing && desktop ? desktopReply(notify) : undefined
         answer = ''
         break
@@ -296,6 +299,7 @@ export async function realtimeSession(args, driver, signal, stats,
       const signal = AbortSignal.any([combined, connection.signal])
       const enabled = mode !== 'off'
       const screen = standalone || crossApp ? { enabled, click, task: desktop?.run, follow: desktop?.follow,
+        recover: !hosted && mode === 'global' ? desktop?.follow : undefined,
         direct: !!desktop && !hosted && mode === 'direct', streamLaunch: !!desktop && !hosted && enabled,
         globalTasks: !!desktop && mode !== 'auto', earlyOpen: !!desktop && enabled } : undefined
       loop = conversation({ target, driver, signal, stats, notify, fail, earlyButton, screen, display, voice,

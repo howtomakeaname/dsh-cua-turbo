@@ -122,6 +122,15 @@ export function validNavigationButton(title) {
     !/保存|删除|提交|支付|购买|确认|发送|授权|发布|安装|允许|分享|密码|密钥|转账|注销|退出|清空|重置/.test(title)
 }
 
+// Limit the second opinion to final, explicit requests. Never submit
+// assistant speech, screen contents, or general chat for classification.
+export function possibleRequest(text) {
+  if (typeof text !== 'string' || text.length > 2000) return false
+  if (/不|别|没|先等|暂停|停止|取消|能否|可否|举例|例如|比如|假如|如果|说过|刚才|刚刚|如何|怎么|为什么|什么|吗|呢|[?？“”"「」]|删除|安装|授权|发送|发给|支付|密码|转账|发布|验证码|\b(?:not|never|example|how|what|why|stop|cancel|don't|send|delete|password|pay|install)\b/i.test(text)) return false
+  return /^(?:请|麻烦|帮我|给我|替我|你帮|你去|先|现在|打开|切到|启动|把|在|用|点击|输入|填写|调出|please\b|open\b|click\b|type\b|switch\b)/i.test(text) &&
+    /打开|切换|切到|启动|调出|填|编辑|输入|写|点|跳转|复制|粘贴|保存|查找|搜索框|改成|改为|浏览器|文档|表格|窗口|\b(?:open|switch|click|type|paste|edit|fill|save)\b/i.test(text)
+}
+
 export function createActions({ target, signal, execute, send, feedback, stats, earlyButton, screen, prompt = instructions }) {
   const available = !screen ? tools : !screen.enabled ? {} : !screen.task ? screenTools :
     screen.globalTasks ? globalTools : clientTools
@@ -129,7 +138,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
   let revision = 1, active, heard = false, paused = false
   let utterance, invalidated = false, waiting, interruptedWait, previous, handled = false, local = false
   let candidate, navigationStatus
-  let transcript, opened, partial, prior, speechAt, finalAt, follow, constrained
+  let transcript, opened, partial, prior, speechAt, finalAt, follow, constrained, recovery
   const seen = new Set(), turns = [], start = performance.now()
   const definitions = (localCall = false) => Object.entries(screen?.direct && !localCall ? {} : available).map(([name, [description, parameters]]) => ({
     type: 'function', name: name + '_' + revision, description, parameters,
@@ -138,6 +147,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
   // names on handoff so even a never-before-seen, delayed call stays stale.
   function interrupt() {
     follow?.abort()
+    recovery?.abort()
     if (active && !active.signal.aborted && waiting) interruptedWait = waiting
     active?.abort()
     revision++
@@ -164,7 +174,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     previous = interruptedWait
     interruptedWait = undefined
     candidate = navigationStatus = undefined
-    transcript = opened = partial = prior = finalAt = follow = undefined
+    transcript = opened = partial = prior = finalAt = follow = recovery = undefined
     speechAt = performance.now()
     handled = local = constrained = false
     invalidated = false
@@ -210,6 +220,18 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     utterance?.abort()
     utterance = undefined
     continueAfterLaunch()
+    if (screen?.recover && screen.enabled && !screen.direct && heard && !opened && !constrained &&
+        !handled && !active && !paused && !invalidated && !signal.aborted && possibleRequest(transcript)) {
+      recovery = new AbortController()
+      screen.track(recoverTask(revision, AbortSignal.any([signal, recovery.signal, AbortSignal.timeout(4500)])))
+    }
+  }
+  async function recoverTask(epoch, check) {
+    let next
+    try { next = await screen.recover({ transcript }, check) } catch { return }
+    if (check.aborted || epoch !== revision || opened || handled || active || paused || invalidated ||
+        constrained || next?.name !== 'computer_use') return
+    await accept([{ name: 'computer_use_' + epoch, arguments: '{}', call_id: 'intent-' + epoch }], 'intent')
   }
   function continueAfterLaunch() {
     if (screen?.direct && screen.enabled && transcript && heard && !follow && !handled &&
@@ -317,7 +339,10 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
           }
         }
         if (screen && (handled || (opened && !['web_search', 'computer_use'].includes(name)))) continue
-        if (remote) follow?.abort()
+        if (remote) {
+          follow?.abort()
+          recovery?.abort()
+        }
         if (args.op === 'act' || screen) handled = true
         waiting = name === 'wait' ? args.until : undefined
         const current = metrics(), offset = performance.now() - start
