@@ -1,0 +1,168 @@
+import { randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { readdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { startBackend } from './backend.js'
+
+const execute = promisify(execFile)
+const browsers = new Set(['Google Chrome', 'Safari', 'Firefox', 'Microsoft Edge', 'Arc', 'Brave Browser'])
+const aliases = new Map(Object.entries({
+  chrome: 'Google Chrome', 谷歌浏览器: 'Google Chrome', edge: 'Microsoft Edge', 火狐: 'Firefox',
+  计算器: 'Calculator', 文本编辑: 'TextEdit', 备忘录: 'Notes', 日历: 'Calendar', 飞书: 'Lark',
+}))
+
+async function applications() {
+  const index = new Map()
+  for (const root of ['/System/Applications', '/Applications']) {
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.endsWith('.app')) continue
+      const name = entry.name.slice(0, -4)
+      const key = name.toLowerCase()
+      if (!index.has(key)) index.set(key, { name, path: join(root, entry.name) })
+    }
+  }
+  return index
+}
+
+export function launcher() {
+  const installed = applications()
+  return async (app, query, signal) => {
+    const key = app.trim().toLowerCase()
+    const found = (await installed).get((aliases.get(key) ?? key).toLowerCase())
+    if (!found || (query && !browsers.has(found.name))) throw new Error('Unknown application')
+    // The only URL we can pass to an application is built here, never
+    // supplied by a tool, a web page or a model response.
+    const args = ['-a', found.path]
+    if (query) args.push('https://www.google.com/search?q=' + encodeURIComponent(query))
+    signal.throwIfAborted()
+    await execute('/usr/bin/open', args, { signal, timeout: 5000 })
+  }
+}
+
+export function draft(sources) {
+  const entries = new Map()
+  for (const { title, url } of sources) {
+    if (typeof url !== 'string' || url.length > 600 || !URL.canParse(url)) continue
+    const link = new URL(url)
+    if (link.protocol !== 'https:' || link.username || link.password || !link.hostname.includes('.')) continue
+    if (!entries.has(link.href)) entries.set(link.href, String(title ?? link.hostname)
+      .replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 100))
+    if (entries.size === 3) break
+  }
+  return [...entries].map(([url, title]) => title + '\n' + url).join('\n\n')
+}
+
+// Runs before voice capture. Warming DSH does not start a turn, ask the
+// model anything or grant access to a window.
+export function createDesktop(notify, lifetime, { start = startBackend, open = launcher() } = {}) {
+  let active, question, backend
+  function warm() {
+    backend = start(lifetime).catch(() => null)
+    return backend
+  }
+  warm()
+  function cancel() {
+    active?.abort()
+    question?.finish(false)
+  }
+  lifetime.addEventListener('abort', cancel, { once: true })
+  async function run(args, parent, stats) {
+    const { kind, transcript, query, opened } = args
+    const app = args.app || opened
+    cancel()
+    const local = active = new AbortController()
+    const signal = AbortSignal.any([lifetime, parent, local.signal, AbortSignal.timeout(90000)])
+    const start = performance.now()
+    const update = event => {
+      if (active === local && !lifetime.aborted) notify(event)
+    }
+    const progress = task => update({ task })
+    const approve = async text => {
+      signal.throwIfAborted()
+      if (text.length > 3500) return false
+      return new Promise(resolve => {
+        const id = randomUUID()
+        const deny = () => finish(false)
+        function finish(ok) {
+          signal.removeEventListener('abort', deny)
+          question = undefined
+          update({ dismiss: id })
+          resolve(ok)
+        }
+        question = { id, finish }
+        signal.addEventListener('abort', deny, { once: true })
+        update({ approval: id, detail: text })
+      })
+    }
+    async function request(type, text) {
+      const worker = await backend
+      signal.throwIfAborted()
+      if (!worker) {
+        warm()
+        throw new Error('DSH not connected')
+      }
+      return worker.run(type, text, signal, approve, progress)
+    }
+    async function launch(search) {
+      await open(app, search, signal)
+      signal.throwIfAborted()
+      stats.firstInputMs ??= performance.now() - start
+      stats.dispatched++
+    }
+    let result, status
+    update({ task: '正在执行', result: '', running: 'yes' })
+    try {
+      signal.throwIfAborted()
+      if (kind === 'open') {
+        await launch()
+        status = 'dispatched'
+        result = '已向系统请求打开 ' + app
+      } else if (kind === 'search') {
+        progress('正在检索公开网页')
+        const [browser, search] = await Promise.allSettled([
+          app ? launch(query) : undefined, request('search', query),
+        ])
+        signal.throwIfAborted()
+        const links = search.status === 'fulfilled' && draft(search.value)
+        if (!links) {
+          result = app && browser.status === 'fulfilled' ? '已请求浏览器搜索，未获取链接。' : '未获取链接，请检查 DSH 搜索服务。'
+          status = 'unavailable'
+        } else {
+          result = (browser.status === 'rejected' ? '未能打开指定浏览器。\n' : '') + links
+          status = 'prepared'
+        }
+      } else {
+        progress('正在处理电脑任务')
+        const goal = opened ? '已请求打开 ' + opened + '，请继续未完成部分。\n' + transcript : transcript
+        result = kind === 'window'
+          ? await request('window', { app, goal: transcript })
+          : await request('task', goal)
+        status = 'reported'
+      }
+      signal.throwIfAborted()
+      update({ result, task: status === 'prepared' ? '检索草稿 · 尚未发送' :
+        status === 'reported' ? 'DSH 回复 · 请核对' : status === 'dispatched' ? '已派发' : '未完成' })
+      // Do not forward the desktop transcript, links or tool output to Seed.
+      return { status, tree: status === 'prepared' ? '草稿已显示，未发送' : undefined }
+    } catch {
+      update({ task: signal.aborted ? '已停止' : '未完成', result: signal.aborted ? '' :
+        '请检查应用名、DSH 登录和电脑操作权限。未自动重试。' })
+      return { status: signal.aborted ? 'interrupted' : 'unavailable' }
+    } finally {
+      update({ running: 'no' })
+      if (active === local) active = undefined
+    }
+  }
+  function handle(msg) {
+    if (msg.event === 'approval') {
+      if (question && msg.id === question.id) question.finish(msg.allow === 'yes')
+    } else if (msg.event === 'cancel') cancel()
+    else if (msg.event === 'task' && typeof msg.text === 'string' && msg.text.trim() && msg.text.length <= 2000) {
+      void run({ kind: 'task', transcript: msg.text.trim() }, lifetime, {})
+    } else return false
+    return true
+  }
+  return { run, handle }
+}

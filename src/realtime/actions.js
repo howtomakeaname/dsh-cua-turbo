@@ -21,12 +21,12 @@ const screenTools = {
     label: text, point: { ...text, description: '两个整数，横坐标在前，以空格分隔，例如 240 330。' },
   }, ['label', 'point'])],
 }
-// One intent per utterance. The client owns the multi-step execution and
-// reports one receipt. No model-supplied programs, URLs or permission modes.
+// One task, optionally preceded by an app launch. The client owns execution.
+// Do not accept model-supplied programs, URLs or permission modes.
 const clientTools = {
   open_app: ['仅启动或激活一个本机应用。传应用名。', object({ app: text }, ['app'])],
   web_search: ['在公开网络搜索，整理链接草稿。即使用户也要求转发结果，仍用此工具。query 仅填公开检索关键词，app 可选，填用户指定的浏览器名。', object({ query: text, app: text }, ['query'])],
-  computer_use: ['将其他电脑操作的完整语音目标交给本机执行。适合编辑、跨窗口、多步工作。', object({})],
+  computer_use: ['本机执行整段语音任务。单个应用内的操作传 app 应用名称以直接流式执行。跨应用或不清楚时留空。', object({ app: text })],
   ...screenTools,
 }
 const tools = {
@@ -79,6 +79,9 @@ function request(target, name, raw, tools) {
   if (name === 'click') return clickRequest(args)
   if (name === 'computer_use' && args && typeof args === 'object' && !Array.isArray(args)) {
     // The actual request comes only from the final speech transcript.
+    if (valid(clientTools.computer_use[1], args) && args.app && /^[\p{L}\p{N} ._+-]{1,64}$/u.test(args.app)) {
+      return { op: 'computer_use', kind: 'window', app: args.app }
+    }
     return { op: 'computer_use', kind: 'task' }
   }
   if (!valid(tools[name][1], args)) throw new Error()
