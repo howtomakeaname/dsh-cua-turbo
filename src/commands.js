@@ -1,18 +1,18 @@
 // Keep the planner language closed. All user strings remain data through dispatch.
-export const plannerGrammar = `One command per line. Coordinates are integers in window thousandths (0..999).
+export const plannerGrammar = mode => `One command per line. Coordinates are integers in window thousandths (0..999).
 fill FIELD_LABEL = VALUE | check CHECKBOX_LABEL | uncheck CHECKBOX_LABEL | find UNIQUE_LABEL | menu UNIQUE_ITEM_NAME
 invoke ID | click ID | click X Y [double|right] | move X Y
 hold X Y MS | drag X Y X Y | scroll down|up|left|right LINES [X Y] (1..10)
 type TEXT | paste TEXT | paste-json JSON_STRING | set ID TEXT | select ID TEXT | key cmd+shift+a
 replace-lines [["OLD LINE","NEW LINE"],...] on fully selected plain text only
-show | activate | wait MS (1..2000) | expect VISIBLE_TEXT | expect CHECKBOX_LABEL = 0|1 | refresh | done
+show | ${mode === 'background' ? '' : 'activate | '}wait MS (1..2000) | expect VISIBLE_TEXT | expect CHECKBOX_LABEL = 0|1 | refresh | done
 IDs are from [ID] in the current accessibility tree. Labels are exact full control titles without quotes.
 When activeCell is present, navigate by arrow keys. Check the exact address before typing with a line like expect activeCell=B3.
 Text is literal after one space on the same line. Never put a raw line break inside a command.
 For several lines of text use one paste-json command with a JSON string, for example paste-json "line1\\nline2".
 Use refresh to end a burst and request another observation. Use done to request verification.`
 
-export const grammar = plannerGrammar
+export const grammar = plannerGrammar()
 
 export const limits = Object.freeze({ lines: 32, line: 4096, total: 16384 })
 const modifiers = new Map(Object.entries({

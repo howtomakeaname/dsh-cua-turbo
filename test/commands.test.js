@@ -1,12 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parsePlan, command, shortcut, grammar } from '../src/commands.js'
+import { parsePlan, command, shortcut, grammar, plannerGrammar } from '../src/commands.js'
 import { decode } from '../src/stream.js'
 
 const delta = text => ({ type: 'text-delta', index: 1, text })
 const finish = { type: 'finish', reason: { kind: 'stop' } }
 const signal = new AbortController().signal
 const read = chunks => Array.fromAsync(decode(chunks, signal))
+
+test('the background planner never advertises foreground activation', () => {
+  assert.doesNotMatch(plannerGrammar('background'), /\bactivate\b/)
+  assert.match(plannerGrammar('drive'), /\bactivate\b/)
+  assert.equal(plannerGrammar('drive'), grammar)
+})
 
 test('coordinates, modifiers, literal data, full-plan validation', () => {
   assert.deepEqual(command('click 0 999 right'), { op: 'click', x: 0, y: 999, kind: 'right' })

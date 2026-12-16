@@ -26,11 +26,10 @@ key cmd+a
 replace-lines [["Status: Pending","Status: Reviewed"],["Owner: Unassigned","Owner: Mira"]]
 key cmd+s
 done
-Each edit is checked automatically. Never guess an ID, a label or a value that depends on unseen content.
-${plannerGrammar}`
+Each edit is checked automatically. Never guess an ID, a label or a value that depends on unseen content.`
 
 function planner(ctx, agent, route) {
-  return async function* ({ observation, goal, until, previous }, signal) {
+  return async function* ({ observation, goal, until, previous, mode }, signal) {
     const llm = ctx.get('llm')
     const selected = route ?? agent.model?.current()
     if (!llm || !selected) throw new Error('Select a DSH model or provide an explicit plan')
@@ -39,7 +38,10 @@ function planner(ctx, agent, route) {
     if (image) content.push(image)
     yield* llm.stream({ provider: selected.provider, model: selected.model, maxTokens: 1024,
       ...(selected.reasoningEffort && { reasoningEffort: selected.reasoningEffort }),
-      messages: [{ role: 'user', content }], system, sessionId: agent.session.id, signal })
+      messages: [{ role: 'user', content }],
+      system: system + '\n' + plannerGrammar(mode) + (mode === 'background' ?
+        '\nThe selected window already accepts background input. Never bring it to the foreground.' : ''),
+      sessionId: agent.session.id, signal })
   }
 }
 

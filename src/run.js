@@ -225,7 +225,7 @@ export async function run(args, driver, signal, stats = metrics()) {
     seen.add(before)
     stats.rounds++
     const source = steps ?? planSteps(driver, {
-      goal: args.goal, until: args.until, observation: readback(surface.view),
+      goal: args.goal, until: args.until, mode, observation: readback(surface.view),
       previous: trace.map(t => t.op),
     }, signal, stats)
     let end, checked = false, acted = false, independent = true
