@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createActions } from '../src/realtime/actions.js'
+import { applicationIndex } from '../src/client/controller.js'
 import { metrics } from '../src/run.js'
 
 function setup(enabled = true, globalTasks = false) {
@@ -104,6 +105,7 @@ function liveDesktop(options = {}) {
   const calls = [], pending = []
   const actions = createActions({ stats: metrics(), signal: new AbortController().signal, feedback() {}, send() {},
     screen: { enabled: true, direct: true, streamLaunch: true, globalTasks: true, track: p => pending.push(p),
+      resolveApp: app => ['chrome', '日历', '飞书'].includes(app) ? app : undefined,
       async task(args) { calls.push(args); return { status: 'dispatched' } }, ...options } })
   actions.speech()
   return { actions, calls, pending }
@@ -259,5 +261,23 @@ test('ordinary conversation, examples and revoked commands never use the fallbac
     const { actions, pending } = liveDesktop({ direct: false, recover: async () => null })
     actions.committed(text)
     assert.equal(pending.length, 0, text)
+  }
+})
+
+test('early launch uses installed application names, never a partial or ambiguous match', async () => {
+  const names = ['Map Studio', 'Studio', 'Old Tool', 'OldTool', 'Map', 'Studio', '海洋编辑器']
+  const find = applicationIndex(names.map((name, i) => ({name, path:'/' + i + '/' + name + '.app'})))
+  const resolveApp = name => find(name)?.name
+  for (const [spoken, expected] of [['Map Studio', 'Map Studio'], ['海洋编辑器','海洋编辑器'],
+    ['Old Tool', undefined], ['studio', undefined], ['海洋', undefined], ['Unknown', undefined]]) {
+    const { actions, calls, pending } = liveDesktop({ resolveApp })
+    const prefix = '打开' + spoken + '，然后'
+    actions.hypothesis(prefix)
+    actions.hypothesis(prefix + '读出')
+    assert.deepEqual(calls.map(c => c.app), expected ? [expected] : [])
+    await Promise.all(pending)
+    actions.committed(prefix + '读出标题')
+    await Promise.all(pending)
+    assert.equal(calls.at(-1).kind, 'task')
   }
 })

@@ -299,6 +299,7 @@ export async function realtimeSession(args, driver, signal, stats,
       const signal = AbortSignal.any([combined, connection.signal])
       const enabled = mode !== 'off'
       const screen = standalone || crossApp ? { enabled, click, task: desktop?.run, follow: desktop?.follow,
+        resolveApp: desktop?.resolveApp,
         recover: !hosted && mode === 'global' ? desktop?.follow : undefined,
         direct: !!desktop && !hosted && mode === 'direct', streamLaunch: !!desktop && !hosted && enabled,
         globalTasks: !!desktop && mode !== 'auto', earlyOpen: !!desktop && enabled } : undefined

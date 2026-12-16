@@ -38,11 +38,12 @@ const globalTools = {
 
 // Only a completed launch clause can run ahead of the speaker. No URL,
 // keystroke, search or free-form parameter may come from a partial caption.
-function launchClause(value) {
-  const clause = /^(?:请|麻烦)?(?:你)?(?:帮我|给我)?(?:先)?(?:打开|启动|调出|切到|切换到)(?:一下)?(?:我的)?(googlechrome|chrome|谷歌浏览器|飞书|lark|safari|计算器|文本编辑|备忘录|日历)(?:浏览器)?[，,。 ]*(?:然后|接着|再帮我|之后|接下来)/u
+function launchClause(value, resolve) {
+  const clause = /^(?:请|麻烦)?(?:你)?(?:帮我|给我)?(?:先)?(?:打开|启动|调出|切到|切换到)(?:一下)?(?:我的)?([\p{L}\p{N}._+-]{1,64}?)[，,。 ]*(?:然后|接着|再帮我|之后|接下来)/u
   const match = clause.exec(value)
   if (!match || /别|不|算了|等一下|举例|比如|怎么|如何|取消|停止|暂停|[?？]/u.test(value)) return
-  return match[1] === 'googlechrome' ? 'chrome' : match[1]
+  const name = match[1]
+  return resolve?.(name) ?? (name.endsWith('浏览器') ? resolve?.(name.slice(0, -3)) : undefined)
 }
 const tools = {
   inspect: ['查看当前窗口的可见控件，可选按文字筛选。', object({ query: text })],
@@ -197,8 +198,8 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     partial = next
     if (!screen.enabled || !screen.streamLaunch || !prior || opened || active || handled ||
         constrained || signal.aborted) return
-    const app = launchClause(next)
-    if (!app || launchClause(prior) !== app) return
+    const app = launchClause(next, screen.resolveApp)
+    if (!app || launchClause(prior, screen.resolveApp) !== app) return
     screen.track(accept([{ call_id: 'launch-' + revision, name: 'open_app_' + revision,
       arguments: JSON.stringify({ app }) }], 'local-launch'))
   }

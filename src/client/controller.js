@@ -13,25 +13,42 @@ const aliases = new Map(Object.entries({
   计算器: 'Calculator', 文本编辑: 'TextEdit', 备忘录: 'Notes', 日历: 'Calendar', 飞书: 'Lark',
 }))
 
-async function applications() {
+const spokenKey = name => name.toLowerCase().replace(/\s+/gu, '')
+
+// Build a local, exact index before audio starts. Ambiguous names cannot
+// be resolved by directory order or by a model suggestion.
+export function applicationIndex(entries) {
   const index = new Map()
+  const add = (key, entry) => {
+    if (index.has(key) && index.get(key)?.path !== entry?.path) index.set(key, null)
+    else index.set(key, entry)
+  }
+  for (const entry of entries) add(spokenKey(entry.name), entry)
+  for (const [alias, name] of aliases) {
+    const target = index.get(spokenKey(name))
+    if (target) add(spokenKey(alias), target)
+  }
+  return name => index.get(spokenKey(name)) ?? undefined
+}
+
+async function applications() {
+  const apps = []
   for (const root of ['/System/Applications', '/Applications']) {
     const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
       if (!entry.isDirectory() || !entry.name.endsWith('.app')) continue
       const name = entry.name.slice(0, -4)
-      const key = name.toLowerCase()
-      if (!index.has(key)) index.set(key, { name, path: join(root, entry.name) })
+      apps.push({ name, path: join(root, entry.name) })
     }
   }
-  return index
+  return applicationIndex(apps)
 }
 
 export function launcher() {
-  const installed = applications()
-  return async (app, query, signal) => {
-    const key = app.trim().toLowerCase()
-    const found = (await installed).get((aliases.get(key) ?? key).toLowerCase())
+  let resolve
+  const installed = applications().then(find => { resolve = find; return find })
+  async function open(app, query, signal) {
+    const found = (await installed)(app)
     if (!found || (query && !browsers.has(found.name))) throw new Error('Unknown application')
     // The only URL we can pass to an application is built here, never
     // supplied by a tool, a web page or a model response.
@@ -40,6 +57,8 @@ export function launcher() {
     signal.throwIfAborted()
     await execute('/usr/bin/open', args, { signal, timeout: 5000 })
   }
+  open.resolveApp = name => resolve?.(name)?.name
+  return open
 }
 
 // Honor explicit small result counts even if a search provider ignores them.
@@ -202,5 +221,5 @@ export function createDesktop(notify, lifetime, {
     signal.throwIfAborted()
     return worker?.run('continuation', request, signal)
   }
-  return { run, handle, follow }
+  return { run, handle, follow, resolveApp: open.resolveApp }
 }
