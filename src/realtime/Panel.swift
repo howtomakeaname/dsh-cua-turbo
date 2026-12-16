@@ -55,6 +55,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     let command = NSTextField()
     let runTask = NSButton()
     let taskLabel = NSTextField(labelWithString: "电脑任务")
+    let activity = NSTextField(labelWithString: "")
     let receipt = NSTextView()
     var approval: (id: String, window: NSWindow)?
     var running = false
@@ -212,10 +213,15 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             scope.setAccessibilityLabel("语音电脑任务模式")
             scope.toolTip = "全局任务可操作多个应用。单窗优先让已知应用直接执行。"
             if !hosted {
+                clicks.state = .on
                 scope.addItem(withTitle: "语音直达 · 每句执行")
-                detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n任务默认允许操作所有应用，说完前可先打开应用。\n接管时仍在共享，点「结束」停止共享。"
+                detail.stringValue = "麦克风和所选整屏（含通知）将发至豆包，按时长计费。\n默认允许操作所有应用，说完前可先打开应用。\n取消勾选可仅看屏。点「结束」停止共享。"
             }
             put(scope, 242, 179, 192, 32)
+            activity.font = .systemFont(ofSize: 12, weight: .medium)
+            activity.textColor = .secondaryLabelColor
+            activity.lineBreakMode = .byTruncatingTail
+            put(activity, 20, 151, 410, 22)
             toggle.keyEquivalent = ""
             taskLabel.font = .boldSystemFont(ofSize: 14)
             taskLabel.lineBreakMode = .byTruncatingTail
@@ -335,6 +341,8 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
             return
         }
         scope.isEnabled = clicks.state == .on
+        activity.stringValue = clicks.state == .off ? "仅看屏 · 未启用电脑工具" :
+            voiceMode == "direct" ? "每句转写直接交给 DSH" : "等待语音任务"
         if connected {
             guard !hosted else { return }
             cancelPoint()
@@ -362,6 +370,7 @@ final class RealtimePanel: NSObject, NSWindowDelegate {
     }
 
     func taskUpdate(_ info: [String: String]) {
+        if let value = info["activity"] { activity.stringValue = value }
         if let task = info["task"] { taskLabel.stringValue = task }
         if let task = info["task"] { hint.stringValue = task }
         if let value = info["running"] {

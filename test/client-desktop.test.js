@@ -66,6 +66,20 @@ test('typing uses the same worker and requires no voice session', async () => {
   assert.ok(client.handle({ event: 'approval', id, allow: 'yes' }))
   await tick()
   assert.ok(updates.some(e => e.result?.endsWith('result') && e.task === 'DSH 没有调用电脑工具'))
+  assert.ok(updates.some(e => e.activity === 'DSH 窗口回执 0 次，输入 0 次'))
+  ctl.abort()
+})
+
+test('desktop progress counts native receipts separately from model requests', async () => {
+  const { client, updates, ctl } = fixture(async (_, text, signal, approve, progress) => {
+    progress('DSH 已请求工具 · 等待回执')
+    progress('DSH 回执 1 次 · 输入 0 次')
+    return { summary: { calls: 2, inputs: 1, status: 'dispatched' } }
+  })
+  await client.run({ kind: 'task', transcript: '查找标题' }, ctl.signal, metrics())
+  assert.deepEqual(updates.filter(e => e.activity).map(e => e.activity), [
+    '等待 DSH 调用电脑工具', 'DSH 回执 1 次 · 输入 0 次', 'DSH 窗口回执 2 次，输入 1 次',
+  ])
   ctl.abort()
 })
 

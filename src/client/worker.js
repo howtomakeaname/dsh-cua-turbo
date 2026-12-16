@@ -52,6 +52,8 @@ export function apply(ctx) {
   ctx.on('tools/result', (exec, result) => {
     if (current?.agent && current.agent === exec.agent && current.kind === 'task' && exec.name === 'cua_flow') {
       current.receipts.add(result.isError ? failedReceipt(result.error) : result.value, result.isError)
+      const { calls, inputs } = current.receipts.summary
+      emit({ id: current.id, progress: 'DSH 回执 ' + calls + ' 次 · 输入 ' + inputs + ' 次' })
     }
   })
   ctx.on('session/event', (session, event) => {
@@ -60,7 +62,7 @@ export function apply(ctx) {
     if (event.type === 'tool/call') {
       job.timing.firstToolMs ??= job.elapsed()
       if (!withinBudget(++job.calls, job.receipts.summary)) return job.stop('budget')
-      emit({ id: job.id, progress: event.data.name === 'web_search' ? '正在检索' : '正在操作目标应用' })
+      emit({ id: job.id, progress: event.data.name === 'web_search' ? '正在检索' : 'DSH 已请求工具 · 等待回执' })
     }
     if (event.type === 'tool/ptc-dispatch' && event.data.name === 'cua' && !event.data.isError) {
       const method = event.data.arguments?.method

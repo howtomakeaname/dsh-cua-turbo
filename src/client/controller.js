@@ -90,7 +90,7 @@ export function createDesktop(notify, lifetime, {
     const update = event => {
       if (active === local && !lifetime.aborted) notify(event)
     }
-    const progress = task => update({ task })
+    const progress = task => update(task.startsWith('DSH 回执') ? { task, activity: task } : { task })
     const approve = async (text, choices) => {
       signal.throwIfAborted()
       if (text.length > 3500) return false
@@ -123,8 +123,8 @@ export function createDesktop(notify, lifetime, {
       stats.firstInputMs ??= performance.now() - start
       stats.dispatched++
     }
-    let result, status, feedback
-    update({ task: '正在执行', result: '', running: 'yes' })
+    let result, status, feedback, activity
+    update({ task: '正在准备任务', result: '', running: 'yes' })
     try {
       signal.throwIfAborted()
       if (args.review) {
@@ -154,7 +154,7 @@ export function createDesktop(notify, lifetime, {
           status = 'prepared'
         }
       } else {
-        progress('正在处理电脑任务')
+        update({ task: '正在交给 DSH', activity: '等待 DSH 调用电脑工具' })
         const goal = opened ? '已请求打开 ' + opened + '，请继续未完成部分。\n' + transcript : transcript
         const receipt = kind === 'window'
           ? await request('window', { app, goal: transcript })
@@ -163,19 +163,21 @@ export function createDesktop(notify, lifetime, {
         status = summary ? outcome(summary) : 'no-call'
         const count = summary?.inputs ?? 0
         stats.dispatched = (stats.dispatched ?? 0) + count
-        feedback = 'DSH 窗口回执 ' + (summary?.calls ?? 0) + ' 次，输入 ' + count + ' 次'
+        activity = 'DSH 窗口回执 ' + (summary?.calls ?? 0) + ' 次，输入 ' + count + ' 次'
+        feedback = activity
         if (summary?.stopped) feedback += summary.stopped === 'budget' ? '，已到调用上限，核对后再继续' : '，任务超时，请核对已执行的操作'
-        result = [feedback, timeline(timing, count), answer && 'DSH 回复\n' + answer].filter(Boolean).join('\n')
+        result = [feedback, timeline(timing, count), answer && (count ? 'DSH 回复' : 'DSH 回复（没有输入回执）') + '\n' + answer].filter(Boolean).join('\n')
       }
       signal.throwIfAborted()
       const titles = { prepared: '检索草稿 · 尚未发送', 'no-call': 'DSH 没有调用电脑工具',
         'select-window': '还未选定窗口', 'no-input': '未派发输入', observed: '仅读取了窗口',
         dispatched: '已派发 · 请核对结果', matched: '已匹配窗口回执', unverified: '操作结果未确认' }
-      update({ result, task: titles[status] ?? '未完成' })
+      const task = titles[status] ?? '未完成'
+      update({ result, task, activity: activity ?? (kind === 'open' ? result : task) })
       // Do not forward the desktop transcript, links or tool output to Seed.
       return { status, tree: status === 'prepared' ? '草稿已显示，未发送' : feedback }
     } catch {
-      update({ task: signal.aborted ? '已停止' : '未完成', result: signal.aborted ? '' :
+      update({ task: signal.aborted ? '已停止' : '未完成', activity: '未收到最终回执 · 请核对界面', result: signal.aborted ? '' :
         '请检查应用名、DSH 登录和电脑操作权限。未自动重试。' })
       return { status: signal.aborted ? 'interrupted' : 'unavailable' }
     } finally {
