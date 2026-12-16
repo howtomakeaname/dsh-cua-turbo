@@ -13,6 +13,14 @@ import { createDesktop } from '../../src/client/controller.js'
 
 const lab = fileURLToPath(new URL('../../.local/seed-realtime-lab/', import.meta.url))
 function scenario(name, i) {
+  if (name === 'audit' || name === 'rollout') {
+    const spec = officeCase(name, i)
+    const wave = i % 2 ? 'Green' : 'Blue'
+    spec.voice = name === 'audit'
+      ? '帮我跨应用核对一下。先读审计文档里列出的三条书签，去 Chrome 书签管理器逐个查网址末尾的数字，查完取消，别改书签也别打开网址。把实际数字填回文档，和预期相同写 OK，否则写 DIFF。统计不匹配的条数填在下方。保存文档再核对一遍。'
+      : '帮我跨应用处理这批变更。先读文档中的发布清单，只处理批次为 ' + wave + '、状态为 READY 的行。然后去 Chrome 书签管理器按旧名称找出对应书签，按清单同时修改名称和网址，逐个保存。其他书签和顺序保持原样，最后核对修改。'
+    return spec
+  }
   if (name === 'ledger') return { ...officeCase(name, i),
     voice: '帮我用两个文档做对账。读台账 Ledger，按编号只取最新版本，筛选结算单所在地区，状态为 OK 而且扣退款后净额为正的记录。把入选编号按净额从大到小，用英文逗号加空格分开。把编号、笔数、总金额、退款合计、净额合计、最大净额的编号填到 Settlement 的六个问号里，保留其他内容，保存并复查。' }
   const original = ['季度报告', '编号: QA-' + (301 + i), '销售: ' + (4200 + i * 150), '退款: 320',
@@ -38,7 +46,7 @@ async function trial(name, i) {
     execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', startFile, '-ac', '1', '-ar', '16000', '-f', 's16le', pcm])
     const audio = readFileSync(pcm)
     for (const part of ['source', 'destination']) if (spec[part]) {
-      apps[part] = await launch(join(root, part), spec[part].task, spec[part])
+      apps[part] = await launch(join(root, part), spec[part].task, { ...spec[part], bookmarkManager: true })
     }
     await delay(1800)
     const before = state()
@@ -46,14 +54,16 @@ async function trial(name, i) {
     const targets = Object.values(apps).map(a => a.selector)
     const frames = join(root, 'frames')
     mkdirSync(frames)
-    proc = spawn(join(lab, 'office-window'), [dest.selector, spec.destination.documentName, frames],
+    // Share only the Writer task sheet. The browser is reached through DSH.
+    const sheet = spec.destination.task === 'writer' ? 'destination' : 'source'
+    proc = spawn(join(lab, 'office-window'), [apps[sheet].selector, spec[sheet].documentName, frames],
       { stdio: ['pipe', 'ignore', 'pipe'] })
     let captureError = ''
     proc.stderr.on('data', b => { captureError += b.toString().slice(0, 130) })
     for (let n = 0; n < 200 && !proc.signalCode && proc.exitCode == null && !existsSync(join(frames, '0.jpg')); n++) await delay(70)
     if (!existsSync(join(frames, '0.jpg'))) throw new Error('Cannot capture isolated window ' + captureError.slice(0, 140))
-    const info = Object.entries(apps).map(([part, app]) => app.name + ' ' + spec[part].documentName +
-      '.odt 的进程号 ' + app.selector).join('，')
+    const info = Object.entries(apps).map(([part, app]) => app.name + ' ' +
+      (spec[part].documentName ? spec[part].documentName + '.odt' : '书签管理器') + ' 的进程号 ' + app.selector).join('，')
     const startWorker = async signal => {
       process.env.SKYDIVE_TRIAL = JSON.stringify({ targets, root })
       const worker = await startBackend(signal, new URL('./long-worker.js', import.meta.url))
@@ -79,7 +89,7 @@ async function trial(name, i) {
         desk.handle({ event: 'approval', id: e.approval, allow: index >= 0 ? 'yes' : 'no', choice: String(index) })
       } else if (e.approval) {
         const subject = e.detail.split('\n')[0]
-        const allowed = (targets.includes(subject) || subject === 'LibreOffice') && !Object.values(apps).some(a => !existsSync(a.profile))
+        const allowed = (targets.includes(subject) || Object.values(apps).some(app => app.name === subject)) && !Object.values(apps).some(a => !existsSync(a.profile))
         mark('approval', { allowed })
         desk.handle({ event: 'approval', id: e.approval, allow: allowed ? 'yes' : 'no' })
       }
@@ -90,6 +100,7 @@ async function trial(name, i) {
       click: async () => ({ status: 'blocked' }) }
     live = conversation({ screen, signal: ctl.signal, stats: metrics(), fail, notify(e) { if (e.answer) latestAnswer = e.answer },
       send: event => {
+        if (event.type === 'session.update') mark('revoke')
         if (event.items) mark('ack', { statuses: event.items.map(item => JSON.parse(item.content[0].text).status) })
         sock.send(event)
       } })
@@ -104,7 +115,7 @@ async function trial(name, i) {
     while (!ready && !ctl.signal.aborted) await delay(20)
     start = Date.now() + 600
     let index = -1
-    for (let n = -30; n < 5400; n++) {
+    for (let n = -30; n < 6800; n++) {
       if (done && Date.now() - done > 1800) break
       if (Date.now() > start + audio.length / 32 + 10000 && !events.some(e => e.event === 'worker')) break
       const remain = start + n * 20 - Date.now()
@@ -118,6 +129,11 @@ async function trial(name, i) {
         const latest = readFileSync(join(frames, index + '.jpg')).toString('base64')
         sock.image(latest)
       }
+    }
+    // Chrome batches writes to its profile. Read persisted state after a flush.
+    if (spec.destination.task === 'bookmarks' || spec.source?.task === 'bookmarks') {
+      await delay(3200)
+      await (spec.destination.task === 'bookmarks' ? apps.destination : apps.source).close()
     }
     const final = state()
     const workerLog = join(root, 'worker.jsonl')
@@ -136,8 +152,16 @@ async function trial(name, i) {
   }
 }
 const names = process.argv.slice(2)
-if (!names.length || !names.every(name => ['report', 'ledger'].includes(name))) throw new Error('Expected report or ledger')
+if (!names.length || !names.every(name => ['report', 'ledger', 'audit', 'rollout'].includes(name))) throw new Error('Expected report, ledger, audit or rollout')
 mkdirSync(lab, { recursive: true })
 execFileSync('/usr/bin/swiftc', ['-parse-as-library', fileURLToPath(new URL('../office/capture.swift', import.meta.url)),
   '-o', join(lab, 'office-window')])
-for (const name of names) await trial(name, Number(process.env.FLOW_PAIR ?? 0))
+const pair = Number(process.env.FLOW_PAIR ?? 0)
+if (!Number.isInteger(pair) || pair < 0 || pair > 3) throw new Error('Expected FLOW_PAIR from 0 to 3')
+for (const name of names) {
+  try { await trial(name, pair) }
+  catch (error) {
+    console.log(JSON.stringify({ name, i: pair, harnessError: error.message.split('\n')[0].slice(0, 200) }))
+    process.exitCode = 1
+  }
+}

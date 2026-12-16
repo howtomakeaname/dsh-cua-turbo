@@ -15,7 +15,8 @@ export function apply(ctx) {
     if (exec.name === 'cua_flow') {
       const { op, app, mode } = exec.arguments
       const allowed = targets.includes(app) && mode !== 'drive' && !['apps', 'skydive', 'realtime'].includes(op)
-      log('request', { op, allowed, target: targets.indexOf(app) })
+      log('request', { op, allowed, target: targets.indexOf(app), items: exec.arguments.items?.length,
+        replacements: exec.arguments.replacements?.length, table: !!exec.arguments.table })
       if (!allowed) return 'Use only the provided test window process IDs'
     } else if (exec.name === 'cua_run_code') {
       if (exec.arguments.sandbox_permissions) return 'No system input'

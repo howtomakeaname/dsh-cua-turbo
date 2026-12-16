@@ -63,7 +63,7 @@ export async function launch(folder, task, data) {
     writeFileSync(join(initial, 'Bookmarks'), JSON.stringify({ version: 1, roots }))
     child = spawn(chrome, ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
       '--disable-background-networking', '--disable-sync', '--disable-extensions', '--force-renderer-accessibility',
-      '--window-size=1150,830','about:blank'], { stdio: 'ignore' })
+      '--window-size=1150,830', data.bookmarkManager === true ? 'chrome://bookmarks/' : 'about:blank'], { stdio: 'ignore' })
   }
   if (!child.pid) throw new Error('Failed to start test application')
   const exit = new Promise(resolve => { if (ended(child)) resolve(); else child.once('exit', resolve) })
