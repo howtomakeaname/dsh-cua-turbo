@@ -53,7 +53,7 @@ dsh plugin --profile web add dsh-skydive
 - **批量核对**　打开书签管理器，逐条核对这六个项目的网址。只列出与清单不符的项，不要修改。
 - **跨窗口对账**　按订单号核对两份报表，把缺失记录和金额差异写进已打开的交接单，保留原始报表。
 - **语音下达任务**　在 macOS 26 上启用[本地语音面板](docs/voice.md)，说出任务，确认转写后提交给 DSH。
-- **边看边说**　当前源码分支可试用 [SeedRealtime](docs/voice.md#seedrealtime)。运行 `npm run realtime`，选择一块屏幕，自然交谈或语音点选。需单独开通豆包实时音视频服务。
+- **边看边说**　当前源码分支可试用 [SeedRealtime](docs/voice.md#seedrealtime)。在启用实时功能的 DSH 中说「打开 SkyDive 悬浮窗」，从屏幕顶部发起语音操作、查看任务结果或接管。独立试用可运行 `npm run realtime`。需单独开通豆包实时音视频服务。
 
 ## 快在哪里
 

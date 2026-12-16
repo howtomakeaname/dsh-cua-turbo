@@ -6,7 +6,7 @@ import { validate } from '../src/run.js'
 import { validateRealtime } from '../src/realtime/session.js'
 import { validateVoice } from '../src/voice/session.js'
 import { compile } from '../src/workflow.js'
-import { name } from '../src/plugin.js'
+import { name, validateBar } from '../src/plugin.js'
 import { report, score, summarize } from '../bench/online/report.js'
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8')
@@ -124,12 +124,13 @@ test('multiline examples and individual command samples match the public grammar
       assert.doesNotThrow(() => {
         if (args.op === 'voice') validateVoice(args)
         else if (args.op === 'realtime') validateRealtime(args)
+        else if (args.op === 'skydive') validateBar(args)
         else validate(compile(args))
       }, path + ' ' + body)
       covered.add(args.op)
     }
   }
-  for (const op of ['windows', 'observe', 'watch', 'act', 'apply', 'task', 'history', 'voice', 'realtime']) {
+  for (const op of ['windows', 'observe', 'watch', 'act', 'apply', 'task', 'history', 'voice', 'realtime', 'skydive']) {
     assert.ok(covered.has(op), 'Missing example for ' + op)
   }
   const samples = read('docs/reference.md').match(/^```text\n([\s\S]*?)\n```$/m)

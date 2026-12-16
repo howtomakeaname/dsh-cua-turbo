@@ -70,3 +70,8 @@ The panel sends audio, shared images and tool feedback to SeedRealtime once
 started. Takeover pauses actions while sharing continues. End the session to
 disconnect. Never put keys or transcripts into tool arguments. After a stop
 or uncertain input, check the actual window before trying anything else.
+
+When the user specifically asks to open the global SkyDive voice bar and
+`skydive` is available, call `cua_flow` with only `{"op":"skydive"}`.
+Skip window discovery for this entry point. The user starts sharing and
+enables actions in the local panel. Opening the bar grants no permission.

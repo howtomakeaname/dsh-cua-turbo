@@ -10,6 +10,12 @@ import { dialogHint } from './dialog.js'
 export const name = 'dsh-skydive'
 export const inject = ['tools', 'agents']
 
+export function validateBar(args) {
+  if (args?.op !== 'skydive' || Object.keys(args).length !== 1) {
+    throw new Error('SkyDive accepts no preset permissions or target')
+  }
+}
+
 const string = description => ({ type: 'string', description })
 const parameters = {
   type: 'object', required: ['op'], additionalProperties: false,
@@ -173,7 +179,7 @@ export function apply(ctx, config = {}) {
       const request = args
       args = compile(request)
       const globalBar = realtime && operation === 'skydive'
-      if (globalBar && Object.keys(args).length !== 1) throw new Error('SkyDive accepts no preset permissions or target')
+      if (globalBar) validateBar(args)
       const duplex = globalBar || (realtime && operation === 'realtime')
       const panel = duplex || (voice && operation === 'voice')
       if (!panel) validate(args)
@@ -191,11 +197,12 @@ export function apply(ctx, config = {}) {
         return { stopping }
       }
       if (active.has(agent)) throw new Error('Another desktop operation is running for this agent')
+      if (globalBar && [...active.values()].some(entry => entry.globalBar)) throw new Error('SkyDive is already open')
       const controller = new AbortController()
       const signal = AbortSignal.any([exec.signal, controller.signal, shutdown.signal, AbortSignal.timeout(duplex ? 300000 : 120000)])
       const stats = metrics()
       const started = performance.now()
-      const entry = { controller }
+      const entry = { controller, globalBar }
       active.set(agent, entry)
       let status = 'failed'
       try {
