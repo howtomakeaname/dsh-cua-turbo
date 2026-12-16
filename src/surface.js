@@ -72,7 +72,10 @@ export function publicFrame(view, query, prior) {
   const result = { frame: view.frame, capturedAt: view.time, incomplete: view.incomplete }
   if (prior === view.frame) return { ...result, changed: false }
   if (prior) result.changed = true
-  if (!query) Object.assign(result, grid(view))
+  const selection = grid(view)
+  if (!query) Object.assign(result, selection)
+  // Filtering may hide the selected address, never a known loss of focus.
+  else if (selection?.gridFocused === false) result.gridFocused = false
   const terms = query?.split('|').map(s => s.trim()).filter(Boolean)
   if (terms && !terms.length) terms.push(query)
   let text = terms?.length ? view.tree.split('\n').filter(row => terms.some(t => contains(row, t))).join('\n') : view.tree
@@ -115,6 +118,14 @@ function marker(step, row, bounds) {
   const py = Math.floor((y + h / 2 - bounds.y) / bounds.height * 1000)
   if (px < 0 || py < 0 || px > 999 || py > 999) return null
   return { x: px, y: py }
+}
+
+function focusedEditor(tree) {
+  const candidates = tree.split('\n').filter(line =>
+    /^[ \t]*- \[[\w.:-]+\] AX(?:TextField|TextArea|ComboBox) focused\b[^"\n]*\bvalueWritable=true\b/.test(line))
+  // A stale cell can retain AXFocused after its grid lost keyboard focus.
+  return candidates.length === 1 &&
+    !/AXTextField\b[^"]*"[A-Z]{1,3}[1-9]\d{0,6}"/.test(candidates[0])
 }
 
 export function resolve(step, view, target, mode) {
@@ -189,6 +200,10 @@ export function resolve(step, view, target, mode) {
     case 'type': case 'key': case 'paste': {
       if (!view.snapshotId) throw new Error('Keyboard input needs accessibility focus')
       if (view.secureFocus) throw new Error('Secure input requires manual takeover')
+      if (step.op !== 'key' && grid(view)?.gridFocused === false &&
+          !focusedEditor(view.tree)) {
+        throw new Error('No focused grid or writable editor. Stop typing and confirm focus.')
+      }
       if (!caps.keyboard.includes('window')) {
         if (!caps.keyboard.includes('app') || view.focused !== windowId) {
           throw new Error('Target is not the focused window of the application')

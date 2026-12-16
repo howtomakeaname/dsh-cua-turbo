@@ -383,3 +383,22 @@ test('address checks reject unrelated cell text, duplicate name boxes, ranges an
   await execute(d, { plan: 'expect activeCell=C4\ntype =3*4' })
   assert.deepEqual(inputs(d).map(i => i.method), ['typeText'])
 })
+
+test('a filtered sheet preserves loss of focus without revealing the selected address', async () => {
+  const d = fixture()
+  d.tree = sheet('D5').replace('AXTable focused', 'AXTable').replace('AXTextField focused', 'AXTextField')
+  const filtered = await execute(d, { op: 'observe', query: 'AXTable' })
+  assert.equal(filtered.gridFocused, false)
+  assert.equal(filtered.activeCell, undefined)
+  assert.ok(!filtered.tree.includes('D5'))
+  for (const plan of ['type =A1', 'paste-json "value"']) {
+    await assert.rejects(execute(d, { plan }), /No focused grid/)
+  }
+  const inactive = d.tree
+  d.tree = sheet('D5').replace('AXTable focused', 'AXTable')
+  await assert.rejects(execute(d, { plan: 'type =A1' }), /No focused grid/)
+  assert.deepEqual(inputs(d), [])
+  d.tree = inactive + '\n- [14] AXTextArea focused valueWritable=true "Formula"'
+  await execute(d, { plan: 'type =A1' })
+  assert.deepEqual(inputs(d).map(i => i.method), ['typeText'])
+})

@@ -89,7 +89,7 @@ function feedback(result) {
     return '演示文稿可用 observe 加 includeMenus=true 和 query="Slide|幻灯片" 查询原生菜单。按 selected 和页码逐次核对当前页，移动或删除前先确认目标。'
   }
   if (result.gridFocused === false && ['observed', 'dispatched', 'selection-mismatch', 'expectation-failed'].includes(result.status)) {
-    return '名称框仍显示地址，但未确认表格和目标单元格同时获得焦点。暂停输入，请用户聚焦工作表后再读取选区。不要重复按键、切换应用或启用系统输入。'
+    return '名称框仍显示地址，但未确认表格和目标单元格同时获得焦点。暂停输入，过滤、重复读取或点击单元格无法确认焦点。仅在用户明确允许激活目标应用时，单独调用 op="act", mode="drive", plan="activate" 一次，再核对 gridFocused。其余情况立即停止并请用户聚焦工作表。勿用系统键鼠。'
   }
   if (result.status === 'selection-mismatch') {
     return 'Cell click did not confirm the target. Stopped before subsequent input. Check activeCell and navigate with arrow keys. Never type into an unconfirmed cell.'
