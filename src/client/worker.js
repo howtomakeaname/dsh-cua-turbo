@@ -1,5 +1,6 @@
 // Loaded only in the client's isolated DSH process.
 import { continuation } from './continuation.js'
+import { driverDispatch } from '../dsh.js'
 import { evidence, windowTask, withinBudget } from './receipt.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -10,6 +11,7 @@ export const inject = ['agents', 'tools', 'agentDefaultModel']
 const emit = data => process.stdout.write('SKYDIVE ' + JSON.stringify(data) + '\n')
 const guidance = [
   '你是桌面操作助手，仅执行本次用户委托。使用 cua_flow 处理电脑任务，使用 web_search 查公开资料。',
+  '只用 cua_flow 的控件树，省略 vision 和 screenOnly，不直接调用底层工具。对于已验证的结果直接结束。禁止反复尝试相同的失败操作。',
   '已知修改合并成一次 apply，未知多步操作优先用 task，使用 background。严格限于指定应用，不明确就询问。',
   '跨窗口先各 observe 一次，复用返回的窗口、段落与控件。表格筛选计算用 observe.table，纯文本段落用一次 apply.replacements 修改并保存。',
   '相同菜单的多条记录一次 apply 传 items、公共 path 和 submit。只读用 read 配合取消，修改用每项的 fields 和 until。标签未知时只探索首条，其余合批。检查 completed，禁止重做已提交项。',
@@ -64,8 +66,10 @@ export function apply(ctx) {
         ['windows', 'apps', 'observe', 'act', 'apply', 'task', 'watch'].includes(exec.arguments.op)) return
     // These transports are nested calls made by the constrained plugin.
     // Neither transport is exposed as a model tool.
-    if (exec.name === 'cua_run_code' && !exec.arguments.sandbox_permissions) return
-    if (exec.name === 'cua' && !exec.arguments.params?.useSystemInput) return
+    if (driverDispatch(exec)) {
+      if (exec.name === 'cua_run_code' && !exec.arguments.sandbox_permissions) return
+      if (exec.name === 'cua' && !exec.arguments.params?.useSystemInput && exec.arguments.method !== 'activate') return
+    }
     return 'Only background desktop operations and public search are enabled'
   })
   // A fresh, idle agent has no user turn and cannot run tools. Construct
