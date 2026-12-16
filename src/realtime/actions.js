@@ -21,6 +21,14 @@ const screenTools = {
     label: text, point: { ...text, description: '两个整数，横坐标在前，以空格分隔，例如 240 330。' },
   }, ['label', 'point'])],
 }
+// One intent per utterance. The client owns the multi-step execution and
+// reports one receipt. No model-supplied programs, URLs or permission modes.
+const clientTools = {
+  open_app: ['仅启动或激活一个本机应用。传应用名。', object({ app: text }, ['app'])],
+  web_search: ['在公开网络搜索，整理链接草稿。即使用户也要求转发结果，仍用此工具。query 仅填公开检索关键词，app 可选，填用户指定的浏览器名。', object({ query: text, app: text }, ['query'])],
+  computer_use: ['将其他电脑操作的完整语音目标交给本机执行。适合编辑、跨窗口、多步工作。', object({})],
+  ...screenTools,
+}
 const tools = {
   inspect: ['查看当前窗口的可见控件，可选按文字筛选。', object({ query: text })],
   wait: ['等待指定文字出现并返回最新窗口状态。', object({ until: text }, ['until'])],
@@ -69,7 +77,15 @@ function request(target, name, raw, tools) {
   if (!Object.hasOwn(tools, name) || typeof raw !== 'string' || raw.length > 8192) throw new Error()
   const args = JSON.parse(raw)
   if (name === 'click') return clickRequest(args)
+  if (name === 'computer_use' && args && typeof args === 'object' && !Array.isArray(args)) {
+    // The actual request comes only from the final speech transcript.
+    return { op: 'computer_use', kind: 'task' }
+  }
   if (!valid(tools[name][1], args)) throw new Error()
+  if (name === 'open_app' || name === 'web_search') {
+    if (args.app && !/^[\p{L}\p{N} ._+-]{1,64}$/u.test(args.app)) throw new Error()
+    return { op: 'computer_use', kind: name === 'open_app' ? 'open' : 'search', ...args }
+  }
   if (name === 'inspect') return { ...target, op: 'observe', ...args }
   if (name === 'wait') return { ...target, op: 'watch', ...args, timeoutMs: 8000 }
   if (name === 'navigate') {
@@ -89,11 +105,12 @@ export function validNavigationButton(title) {
 }
 
 export function createActions({ target, signal, execute, send, feedback, stats, earlyButton, screen, prompt = instructions }) {
-  const available = screen ? (screen.enabled ? screenTools : {}) : tools
+  const available = !screen ? tools : !screen.enabled ? {} : screen.task ? clientTools : screenTools
   if (earlyButton && !validNavigationButton(earlyButton)) throw new Error('Expected one navigation button title')
   let revision = 1, active, heard = false, paused = false
   let utterance, invalidated = false, waiting, interruptedWait, previous, handled = false, local = false
   let candidate, navigationStatus
+  let transcript, opened
   const seen = new Set(), turns = [], start = performance.now()
   const definitions = () => Object.entries(available).map(([name, [description, parameters]]) => ({
     type: 'function', name: name + '_' + revision, description, parameters,
@@ -127,12 +144,15 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
     previous = interruptedWait
     interruptedWait = undefined
     candidate = navigationStatus = undefined
+    transcript = opened = undefined
     handled = local = false
     invalidated = false
     heard = true
     utterance = new AbortController()
   }
-  function committed() {
+  function committed(final) {
+    if (typeof final === 'string' && final.length <= 2000) transcript = final.trim()
+    if (screen?.task && !transcript) return
     utterance?.abort()
     utterance = undefined
   }
@@ -202,7 +222,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
         const payload = item.function ?? item
         const tool = definitions().find(t => t.name === payload.name)
         if (!tool) continue
-        const name = tool.name.split('_')[0]
+        const name = tool.name.replace(/_\d+$/, '')
         let args
         try { args = request(target, name, payload.arguments, available) } catch { continue }
         // A late model call can repeat the local navigation with a new ID,
@@ -218,7 +238,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
             continue
           }
         }
-        if (screen && handled) continue
+        if (screen && (handled || (opened && !['web_search', 'computer_use'].includes(name)))) continue
         if (args.op === 'act' || screen) handled = true
         waiting = name === 'wait' ? args.until : undefined
         const current = metrics(), offset = performance.now() - start
@@ -230,7 +250,19 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
             await waitForCommit(combined)
           }
           combined.throwIfAborted()
-          const output = screen ? await screen.click(args, combined, current) : await execute(args, combined, current)
+          let output
+          if (args.op === 'computer_use') {
+            await waitForCommit(combined)
+            combined.throwIfAborted()
+            if (!transcript) throw new Error('Missing final user request')
+            output = await screen.task({ ...args, transcript, opened }, combined, current)
+            if (name === 'open_app' && output.status === 'dispatched' && !combined.aborted) {
+              opened = args.app
+              handled = false
+            }
+          } else {
+            output = screen ? await screen.click(args, combined, current) : await execute(args, combined, current)
+          }
           combined.throwIfAborted()
           result.status = output.status
           result.visible = output.tree?.slice(0, 1800)
@@ -249,7 +281,7 @@ export function createActions({ target, signal, execute, send, feedback, stats, 
         if (source === 'local-navigation' && revision === epoch) navigationStatus = result.status
         turns.push({ name, source, status: result.status, atMs: Math.round(offset), ...report(current) })
         if (!combined.aborted) feedback(result.status)
-        if (!['matched', 'observed', 'dispatched', 'preview'].includes(result.status)) batch.abort()
+        if (!['matched', 'observed', 'dispatched', 'preview', 'prepared', 'reported'].includes(result.status)) batch.abort()
       }
     } finally {
       if (active === batch) active = undefined
