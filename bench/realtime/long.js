@@ -1,0 +1,136 @@
+import { execFileSync, spawn } from 'node:child_process'
+import { readFileSync, mkdirSync, mkdtempSync, existsSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import { launch, closeApp } from '../apps/desktop.js'
+import { officeCase, readItems, grade } from '../office/tasks.js'
+import { metrics } from '../../src/run.js'
+import { conversation } from '../../src/realtime/session.js'
+import { apiKey, connectSeed } from '../../src/realtime/seed.js'
+import { startBackend } from '../../src/client/backend.js'
+import { createDesktop } from '../../src/client/controller.js'
+
+const lab = fileURLToPath(new URL('../../.local/seed-realtime-lab/', import.meta.url))
+function scenario(name, i) {
+  if (name === 'ledger') return { ...officeCase(name, i),
+    voice: '帮我用两个文档做对账。读台账 Ledger，按编号只取最新版本，筛选结算单所在地区，状态为 OK 而且扣退款后净额为正的记录。把入选编号按净额从大到小，用英文逗号加空格分开。把编号、笔数、总金额、退款合计、净额合计、最大净额的编号填到 Settlement 的六个问号里，保留其他内容，保存并复查。' }
+  const original = ['季度报告', '编号: QA-' + (301 + i), '销售: ' + (4200 + i * 150), '退款: 320',
+    '净额: ?', '预留: ?', '结余: ?', '负责人: 待定', '进度: 草稿', '复核: 待签字']
+  const net = 3880 + i * 150
+  const expected = [...original.slice(0, 4), '净额: ' + net, '预留: ' + net / 10, '结余: ' + net * 9 / 10,
+    '负责人: 李明', '进度: 已核对', original.at(-1)]
+  return { task: name, destination: { task: 'writer', documentName: 'Report', original, expected },
+    voice: '麻烦在 LibreOffice 里编辑当前季度报告。用销售减去退款算净额，预留净额的百分之十，再把扣掉预留后的结余也填好。负责人换成李明，进度改成已核对。保持原格式，保留其他行，保存原文件再检查。' }
+}
+async function trial(name, i) {
+  const spec = scenario(name, i)
+  const root = mkdtempSync('/private/tmp/speech-office-')
+  const startFile = join(root, 'voice.aiff'), pcm = join(root, 'voice.pcm')
+  const apps = {}, ctl = new AbortController(), events = []
+  let sock, proc, ready = false, start = Date.now(), done, desk, live, error
+  const mark = (event, details = {}) => events.push({ time: Date.now(), event, ...details })
+  const fail = e => { error = e; ctl.abort(e) }
+  const state = () => Object.fromEntries(Object.entries(apps).map(([k, app]) => [k, readItems(app, spec[k])]))
+  try {
+    const key = await apiKey()
+    execFileSync('say', ['-v', 'Tingting', '-r', '230', '-o', startFile, spec.voice])
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', startFile, '-ac', '1', '-ar', '16000', '-f', 's16le', pcm])
+    const audio = readFileSync(pcm)
+    for (const part of ['source', 'destination']) if (spec[part]) {
+      apps[part] = await launch(join(root, part), spec[part].task, spec[part])
+    }
+    await delay(1800)
+    const before = state()
+    const dest = apps.destination
+    const targets = Object.values(apps).map(a => a.selector)
+    const frames = join(root, 'frames')
+    mkdirSync(frames)
+    proc = spawn(join(lab, 'office-window'), [dest.selector, spec.destination.documentName, frames],
+      { stdio: ['pipe', 'ignore', 'pipe'] })
+    let captureError = ''
+    proc.stderr.on('data', b => { captureError += b.toString().slice(0, 130) })
+    for (let n = 0; n < 200 && !proc.signalCode && proc.exitCode == null && !existsSync(join(frames, '0.jpg')); n++) await delay(70)
+    if (!existsSync(join(frames, '0.jpg'))) throw new Error('Cannot capture isolated window ' + captureError.slice(0, 140))
+    const info = Object.entries(apps).map(([part, app]) => app.name + ' ' + spec[part].documentName +
+      '.odt 的进程号 ' + app.selector).join('，')
+    const startWorker = async signal => {
+      process.env.SKYDIVE_TRIAL = JSON.stringify({ targets, root })
+      const worker = await startBackend(signal, new URL('./long-worker.js', import.meta.url))
+      return { async run(kind, input, ...rest) {
+        mark('worker', { kind })
+        if (kind === 'window') {
+          if (targets.length !== 1 || !/^(?:LibreOffice(?: Writer)?|Writer|写作器|文本文档)$/i.test(input.app)) {
+            mark('scope-rejected', { app: input.app })
+            throw new Error('Unbound window')
+          }
+          input = { ...input, app: dest.selector }
+        } else if (kind === 'task') input = '只允许指定窗口，' + info + '。使用进程号定位。' + input
+        else throw new Error('Out of scope')
+        return worker.run(kind, input, ...rest)
+      } }
+    }
+    desk = createDesktop(e => {
+      if (e.approval) {
+        const subject = e.detail.split('\n')[0]
+        const allowed = (targets.includes(subject) || subject === 'LibreOffice') && !Object.values(apps).some(a => !existsSync(a.profile))
+        mark('approval', { allowed })
+        desk.handle({ event: 'approval', id: e.approval, allow: allowed ? 'yes' : 'no' })
+      }
+      if (e.result) mark('panel', { message: e.result.slice(0, 160) })
+      if (e.running === 'no') done = Date.now()
+    }, ctl.signal, { start: startWorker, open: async () => { throw new Error('No app launch allowed') } })
+    const screen = { enabled: true, earlyOpen: true, task: desk.run, follow: desk.follow,
+      click: async () => ({ status: 'blocked' }) }
+    live = conversation({ screen, signal: ctl.signal, stats: metrics(), fail, notify() {},
+      send: event => {
+        if (event.items) mark('ack', { statuses: event.items.map(item => JSON.parse(item.content[0].text).status) })
+        sock.send(event)
+      } })
+    sock = connectSeed({ key, signal: ctl.signal, initial: live.initial, onFailure: fail, onEvent(e) {
+      if (e.type === 'session.created') ready = true
+      if (e.type.endsWith('transcription.completed')) mark('asr', { text: e.transcript ?? e.text })
+      if (e.type.endsWith('arguments.done')) mark('seed', { tools: [e.items].flat().map(item => ({
+        name: item.function?.name ?? item.name, args: item.function?.arguments ?? item.arguments })) })
+      live.receive(e)
+    } })
+    while (!ready && !ctl.signal.aborted) await delay(20)
+    start = Date.now() + 600
+    let index = -1
+    for (let n = -30; n < 5400; n++) {
+      if (done && Date.now() - done > 1800) break
+      if (Date.now() > start + audio.length / 32 + 10000 && !events.some(e => e.event === 'worker')) break
+      const remain = start + n * 20 - Date.now()
+      if (remain > 0) await delay(remain)
+      if (ctl.signal.aborted) break
+      const chunk = Buffer.alloc(640)
+      if (n >= 0 && n * 640 < audio.length) audio.copy(chunk, 0, n * 640, n * 640 + 640)
+      sock.audio(chunk.toString('base64'))
+      if (n % 28 === 0) {
+        while (existsSync(join(frames, (index + 1) + '.jpg'))) index++
+        const latest = readFileSync(join(frames, index + '.jpg')).toString('base64')
+        sock.image(latest)
+      }
+    }
+    const final = state()
+    const workerLog = join(root, 'worker.jsonl')
+    if (existsSync(workerLog)) events.push(...readFileSync(workerLog, 'utf8').trim().split('\n').map(JSON.parse))
+    events.sort((a,b) => a.time - b.time)
+    for (const event of events) event.time -= start
+    console.log(JSON.stringify({ name, i, speech: Math.round(audio.length / 32), events, frames: index + 1,
+      turns: live.turns.map(t => [t.source, t.name, t.status]), error: error?.message, final: final.destination,
+      ...grade(spec, before, final) }))
+  } finally {
+    ctl.abort()
+    sock?.close()
+    proc?.stdin.end()
+    await Promise.allSettled([live?.settle(), closeApp(proc), ...Object.values(apps).map(app => app.close())])
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+}
+const names = process.argv.slice(2)
+if (!names.length || !names.every(name => ['report', 'ledger'].includes(name))) throw new Error('Expected report or ledger')
+mkdirSync(lab, { recursive: true })
+execFileSync('/usr/bin/swiftc', ['-parse-as-library', fileURLToPath(new URL('../office/capture.swift', import.meta.url)),
+  '-o', join(lab, 'office-window')])
+for (const name of names) await trial(name, Number(process.env.FLOW_PAIR ?? 0))

@@ -11,7 +11,7 @@ const modulePath = name => fileURLToPath(new URL(name, import.meta.url))
 
 // A private DSH home keeps permissions, history and locks separate from
 // Desktop. Only reference the installed credentials file, never copy it.
-function config() {
+function config(worker) {
   return [
     { id: 'headless-runner', disabled: true },
     { id: 'credentials', disabled: false, config: { path: join(homedir(), '.dsh', '.credentials.yaml'), watch: false } },
@@ -20,12 +20,12 @@ function config() {
       { id: 'computer-use', name: '@deepseek-ai/dsh-computer-use' },
       { id: 'cua-macos', name: '@deepseek-ai/dsh-cua-macos' },
       { id: 'cua-flow', name: modulePath('../plugin.js') },
-      { id: 'client-worker', name: modulePath('./worker.js') },
+      { id: 'client-worker', name: fileURLToPath(worker) },
     ] },
   ]
 }
 
-export async function startBackend(signal) {
+export async function startBackend(signal, worker = new URL('./worker.js', import.meta.url)) {
   const dir = await mkdtemp(join(tmpdir(), 'skydive-'))
   const cwd = join(dir, 'workspace'), patch = join(dir, 'client.yml')
   let child, closed = false
@@ -47,7 +47,7 @@ export async function startBackend(signal) {
   }
   try {
     await mkdir(cwd)
-    await writeFile(patch, JSON.stringify(config()), { mode: 0o600 })
+    await writeFile(patch, JSON.stringify(config(worker)), { mode: 0o600 })
     signal.throwIfAborted()
     const env = { ...process.env, DSH_HOME: join(dir, 'home'), DSH_PERMISSION_MODE: 'read-only' }
     delete env.DSH_SKYDIVE_SEED_API_KEY
