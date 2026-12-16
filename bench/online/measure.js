@@ -30,16 +30,26 @@ export function measure(ctx, getCurrent, inputs, limits = { models: 14, tools: 8
       row.interaction?.inputMs.push(elapsed)
       row.inputs.push(e.method)
     } else if (e.method === 'getState') row.reads++
+    else if (e.method === 'screenshot') row.screenshots = (row.screenshots ?? 0) + 1
   })
   ctx.on('llm/stream', (options, next) => {
     const current = getCurrent()
-    if (current && current.agent.session.id === options.sessionId) {
-      const { row, agent } = current
-      row.models++
-      if (options.system?.startsWith('Operate only')) row.plans++
-      if (row.models > limits.models) agent.cancel({ kind: 'hook', reason: 'model limit' })
-    }
-    return next()
+    const source = next()
+    if (!current || current.agent.session.id !== options.sessionId) return source
+    const { row, agent } = current
+    row.models++
+    if (options.system?.startsWith('Operate only')) row.plans++
+    if (row.models > limits.models) agent.cancel({ kind: 'hook', reason: 'model limit' })
+    return (async function* () {
+      for await (const chunk of source) {
+        if (chunk.type === 'usage') {
+          row.usage ??= { calls: 0 }
+          row.usage.calls++
+          for (const [k, v] of Object.entries(chunk.usage ?? {})) if (typeof v === 'number') row.usage[k] = (row.usage[k] ?? 0) + v
+        }
+        yield chunk
+      }
+    })()
   })
   ctx.on('session/event', (session, e) => {
     const current = getCurrent()

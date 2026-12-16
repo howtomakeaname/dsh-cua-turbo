@@ -15,6 +15,7 @@
 | 等待窗口变化或指定文字 | watch | frame 或 until、timeoutMs |
 | 应用一组变更 | apply | menu、path、fields、enable、disable、submit、items 或 replacements |
 | 执行固定指令 | act | plan、mode、可选 frame 和 until |
+| 按条件依次执行固定步骤 | macro | steps（1–12）与 mode |
 | 流式规划或本地快捷指令 | task | goal、mode、可选 until 和 rounds（默认 3，最多 12） |
 | 打开本机语音面板（需启用） | voice | app、windowId、可选 mode |
 | 查本 Agent 最近 20 次耗时或停止当前操作 | history、stop | 无 |
@@ -102,6 +103,7 @@ expect 结果
 - `task` 可直接识别「向下滚动 3 行」「按下 cmd+t」「点击“搜索”」「输入“松树”」「下一个标签页」「放大」等完整短句。这些快捷指令沿用相同审批和验证逻辑。
 - `expect 显示书签栏 = 1` 核对唯一复选框的实际状态，0 表示关闭，1 表示打开。`query` 可以用竖线分隔多个文字筛选条件，例如 `AXCheckBox|AXTextField`。`task` 的规划器也只看到过滤后的树，执行仍使用完整树。超长控件树会先去除通用容器与冗余属性，再按长度截取。默认最多读取 1200 个元素，遇到截断会用 4000 个元素重读一次，定位使用原始树。
 - `watch` 默认最多等 3 秒，其他条件默认等 800 ms，`timeoutMs` 每次可设置到 15000 ms。采样间隔从 35 ms 退避到 300 ms，另外加上系统调用时间。`task` 默认最多 3 轮、最多 12 轮，`until` 可选。工具总预算 120 秒。
+- `macro` 按顺序跑 `steps`，每步 `{id?, when?, do, expect?, timeoutMs?}`：先等 `when` 在 AX 树出现（`watch`），再执行 `do`（与 `act` 相同的固定指令语法），最后要等 `expect` 出现才进入下一步。`when`/`expect` 都是短字面文字（与 `until` 同一匹配规则）；`do` 不能含 `done`/`refresh`；`id` 唯一可选（省略为 `step-1` 等），`timeoutMs` 1..15000，默认 3000。返回的 `completed` 是已完整成功的步骤数；`macroSteps` 记录每步等待和 `do` 的结论。任一步超时或不满足就会停下——不会自动重放已完成的步骤。默认仍只预览，后台执行要显式传 `mode:"background"`。若传了可选的 `goal`，宏停下后会用当前窗口与已完成步骤调用现有 `task` planner 接续（返回 `fallback:"task"`）；没有 `goal` 就只返回失败状态。`pulse:true` 时，等 `when` 不再每轮 `getState`：每 250ms 截一次图，截图附件哈希没变就不读 AX；变化后才 `observe` 并核对文字。默认 `false` 仍走原来的 `watch`。
 
 ## 批量改名的错行检查
 

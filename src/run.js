@@ -11,10 +11,40 @@ import { contains, grid, publicFrame, resolve, satisfies, Surface } from './surf
 
 const now = () => performance.now()
 const modes = ['preview', 'guide', 'background', 'drive']
-const operations = ['status', 'apps', 'windows', 'observe', 'watch', 'act', 'task', 'stop', 'history']
-const options = ['op', 'app', 'windowId', 'mode', 'plan', 'goal', 'until', 'frame', 'query', 'vision', 'screenOnly', 'rounds', 'timeoutMs', 'reuseMs', 'table', 'includeMenus']
+const operations = ['status', 'apps', 'windows', 'observe', 'watch', 'act', 'task', 'macro', 'stop', 'history']
+const options = ['op', 'app', 'windowId', 'mode', 'plan', 'goal', 'until', 'frame', 'query', 'vision', 'screenOnly', 'rounds', 'timeoutMs', 'reuseMs', 'table', 'includeMenus', 'steps', 'pulse']
 const triggers = new Set(['find', 'invoke', 'click', 'menu', 'save'])
 const passive = new Set(['done', 'refresh', 'wait', 'expect', 'show'])
+
+const macroStepFields = ['id', 'when', 'do', 'expect', 'timeoutMs']
+
+/** Validate macro steps and attach their parsed fixed plans. */
+export function macroSteps(steps) {
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 12) throw new Error('macro requires 1..12 steps')
+  const ids = new Set()
+  return steps.map((step, index) => {
+    if (!step || typeof step !== 'object' || Array.isArray(step) ||
+        Object.keys(step).some(k => !macroStepFields.includes(k))) throw new Error('Invalid macro step')
+    const id = step.id ?? 'step-' + (index + 1)
+    if (typeof id !== 'string' || !id.trim() || id.length > 64 || ids.has(id)) {
+      throw new Error('Invalid or duplicate macro step id')
+    }
+    ids.add(id)
+    for (const key of ['when', 'expect']) {
+      const value = step[key]
+      if (value !== undefined && (typeof value !== 'string' || !value.trim() || value.length > 2048 || value.includes('\0'))) {
+        throw new Error('Invalid macro step ' + key)
+      }
+    }
+    if (typeof step.do !== 'string' || !step.do.trim()) throw new Error('macro step do requires a plan')
+    if (step.timeoutMs !== undefined && (!Number.isInteger(step.timeoutMs) || step.timeoutMs < 1 || step.timeoutMs > 15000)) {
+      throw new Error('Expected macro step timeoutMs in 1..15000')
+    }
+    const plan = parsePlan(step.do)
+    if (plan.some(isEnd)) throw new Error('macro step do cannot use done or refresh')
+    return { ...step, id, plan }
+  })
+}
 
 // An edit followed by a submit action (including a trailing done, wait or
 // refresh) must be confirmed by text outside editable controls. Planner steps
@@ -59,6 +89,16 @@ export function validate(args) {
   }
   if (args.screenOnly !== undefined && typeof args.screenOnly !== 'boolean') throw new Error('Invalid screenOnly flag')
   if (args.screenOnly && (args.until || args.query)) throw new Error('Screen-only observations cannot match AX text')
+  if (args.op === 'macro') {
+    macroSteps(args.steps)
+    for (const key of ['plan', 'until', 'frame', 'query', 'vision', 'screenOnly', 'rounds', 'reuseMs', 'table', 'includeMenus']) {
+      if (args[key] !== undefined) throw new Error('macro does not accept ' + key)
+    }
+  } else if (args.steps !== undefined) {
+    throw new Error('Only macro accepts steps')
+  }
+  if (args.pulse !== undefined && typeof args.pulse !== 'boolean') throw new Error('Invalid pulse flag')
+  if (args.pulse && args.op !== 'macro') throw new Error('Only macro accepts pulse')
   if (args.table !== undefined) {
     if (args.op !== 'observe' || args.query || args.screenOnly || args.vision) throw new Error('Use table only on an unfiltered AX observation')
     validateTable(args.table)
@@ -68,7 +108,8 @@ export function validate(args) {
       throw new Error('Expected ' + key + ' in 1..' + max)
     }
   }
-  if ((args.op === 'task') !== (args.goal !== undefined)) throw new Error('Only task requires goal')
+  if (args.op === 'task' && args.goal === undefined) throw new Error('task requires goal')
+  if (args.goal !== undefined && args.op !== 'task' && args.op !== 'macro') throw new Error('Only task or macro accepts goal')
   if ((args.op === 'act') !== (args.plan !== undefined)) throw new Error('act requires plan. For task omit plan and use goal.')
   if (args.op === 'act' && parsePlan(args.plan).some(step => step.receipt !== undefined) &&
       (args.until || args.mode === 'drive' || args.screenOnly)) throw new Error('Use per-item receipts and background mode for dialogs')
@@ -101,7 +142,115 @@ async function* planSteps(driver, request, signal, stats) {
   }
 }
 
+async function runMacro(args, driver, signal, stats) {
+  validate(args)
+  const start = now()
+  const steps = macroSteps(args.steps)
+  const mode = args.mode ?? 'preview'
+  const timeout = args.timeoutMs ?? 3000
+  const call = async (method, params = {}) => {
+    signal.throwIfAborted()
+    stats.calls++
+    const result = await driver.call(method, params, signal)
+    signal.throwIfAborted()
+    return result
+  }
+  const request = { op: 'macro', app: args.app,
+    ...(args.windowId !== undefined && { windowId: args.windowId }) }
+  const target = driver.connect ? await driver.connect(request, signal, stats) : await connect(request, call)
+  if (target.windows) {
+    stats.totalMs = now() - start
+    return { status: 'select-window', windows: target.windows, macro: true, completed: 0, metrics: report(stats) }
+  }
+  if (target.windowId === undefined) throw new Error('No window selected')
+  const windowId = target.windowId
+  const appHandle = target.appHandle
+  if (mode !== 'background' && mode !== 'drive') {
+    stats.totalMs = now() - start
+    return { status: mode, windowId, macro: true, completed: 0,
+      steps: steps.map(s => ({ id: s.id, ...(s.when !== undefined && { when: s.when }),
+        ...(s.expect !== undefined && { expect: s.expect }), commands: s.plan.length })),
+      metrics: report(stats) }
+  }
+
+  const step = typeof driver.execute === 'function'
+    ? (request, signal) => driver.execute(request, signal, stats)
+    : (request, signal) => run(request, driver, signal, stats)
+  const shotId = shot => shot?.attachment?.attachmentId ?? shot?.attachmentId
+  const waitForWhen = async (entry, stepTimeout) => {
+    if (!args.pulse) {
+      return step({ op: 'watch', app: args.app, windowId, mode, until: entry.when, timeoutMs: stepTimeout }, signal)
+    }
+    const deadline = now() + stepTimeout
+    let previous
+    let view
+    for (;;) {
+      let shot
+      try {
+        shot = await call('screenshot', { appHandle, windowId })
+      } catch (error) {
+        if (signal.aborted) throw error
+        return step({ op: 'watch', app: args.app, windowId, mode, until: entry.when,
+          timeoutMs: Math.max(1, Math.round(deadline - now())) }, signal)
+      }
+      const id = shotId(shot)
+      if (previous === undefined || id !== previous) {
+        previous = id
+        view = await step({ op: 'observe', app: args.app, windowId,
+          timeoutMs: Math.min(15000, Math.max(1, Math.round(deadline - now()))) }, signal)
+        if (view.status === 'observed' && contains(view.tree, entry.when)) return { ...view, status: 'matched' }
+      }
+      const remaining = deadline - now()
+      if (remaining <= 0) break
+      await delay(Math.min(250, remaining), undefined, { signal })
+    }
+    return view ? { ...view, status: 'timeout' } : { status: 'timeout', windowId }
+  }
+  const summary = []
+  const retired = []
+  const fallback = async (index, entry, result) => {
+    if (args.goal === undefined) {
+      stats.totalMs = now() - start
+      return { ...result, windowId, macro: true, completed: index, macroSteps: summary, metrics: report(stats) }
+    }
+    const extra = `宏在第 ${index + 1} 步 ${entry.id} 停下（${result.status}）。`
+      + (retired.length ? `已核验：${retired.join('、')}；不要重做这些步骤。` : '还没有已核验的步骤。')
+      + '请从当前窗口状态继续；不要重放已经落下的输入。'
+    const goal = args.goal.length + extra.length + 1 <= 2048 ? args.goal + ' ' + extra : args.goal
+    const continued = await step({ op: 'task', app: args.app, windowId, mode, goal, rounds: 3,
+      timeoutMs: timeout }, signal)
+    stats.totalMs = now() - start
+    return { ...continued, windowId, macro: true, completed: index, macroSteps: summary,
+      fallback: 'task', metrics: report(stats) }
+  }
+  let last
+  for (let index = 0; index < steps.length; index++) {
+    const entry = steps[index]
+    const stepTimeout = entry.timeoutMs ?? timeout
+    if (entry.when !== undefined) {
+      const waited = await waitForWhen(entry, stepTimeout)
+      summary.push({ id: entry.id, when: entry.when, status: waited.status })
+      if (waited.status !== 'matched') {
+        return fallback(index, entry, waited)
+      }
+    }
+    const acted = await step({ op: 'act', app: args.app, windowId, mode, plan: entry.do,
+      ...(entry.expect !== undefined && { until: entry.expect }), timeoutMs: stepTimeout }, signal)
+    const ok = entry.expect === undefined ? ['matched', 'dispatched'].includes(acted.status) : acted.status === 'matched'
+    summary.push({ id: entry.id, ...(entry.expect !== undefined && { expect: entry.expect }), status: acted.status })
+    if (!ok) {
+      return fallback(index, entry, acted)
+    }
+    retired.push(entry.id)
+    last = acted
+  }
+  stats.totalMs = now() - start
+  return { ...(last ?? {}), status: 'matched', windowId, macro: true, completed: steps.length,
+    macroSteps: summary, metrics: report(stats) }
+}
+
 export async function run(args, driver, signal, stats = metrics()) {
+  if (args?.op === 'macro') return runMacro(args, driver, signal, stats)
   const start = now()
   const trace = []
   const call = async (method, params = {}) => {

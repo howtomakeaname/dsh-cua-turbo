@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { trial, suites, prompt } from './cases.js'
+import { trial, suites, prompt, macroPrompt } from './cases.js'
 import { measure } from './measure.js'
 import { score } from './report.js'
 import { groupOrder, interactionPrompt, registerElements, tasks as deskTasks, tools as deskTools } from './interaction.js'
@@ -12,7 +12,7 @@ export const name = 'online-bench'
 export const inject = ['agents', 'tools', 'llm', 'agentDefaultModel']
 const now = () => performance.now()
 const inputs = new Set(['invoke', 'click', 'setValue', 'selectText', 'typeText'])
-const allowed = new Set([...inputs, 'getCapabilities', 'getApp', 'listWindows', 'getState', 'listActions'])
+const allowed = new Set([...inputs, 'getCapabilities', 'getApp', 'listWindows', 'getState', 'screenshot', 'listActions'])
 
 export function apply(ctx) {
   const work = dirname(realpathSync(process.env.DSH_HOME))
@@ -25,7 +25,7 @@ export function apply(ctx) {
   assert.equal(route.provider, 'deepseek-official')
   const suite = process.env.FLOW_SUITE ?? 'stream'
   const interaction = suite === 'interaction'
-  assert.ok(interaction || ['stream', 'mixed', 'release'].includes(suite))
+  assert.ok(interaction || ['stream', 'mixed', 'release', 'macro', 'macroPulse'].includes(suite))
   const repetitions = Number(process.env.FLOW_TRIALS ?? 3)
   assert.ok(Number.isInteger(repetitions) && repetitions >= 1 && repetitions <= 5)
   let current
@@ -60,8 +60,11 @@ export function apply(ctx) {
       // The installed plugin can invoke its packaged executor through the program bridge.
       const url = JSON.stringify(new URL('../../src/single.js', import.meta.url).href)
       const prefix = '{const mod=await import(' + url + ').catch(()=>null);'
+      // Local benchmark fix: the plugin also inlines connect() from src/connection.js;
+      // its error text contains the word "process ID", which trips the generic scan below.
+      const connectPrefix = 'inspect(JSON.stringify(await (async function connect(request, call) {'
       if (current.row.group === 'flow' && current.row.tools.at(-1) === 'cua_flow' &&
-          args.code?.startsWith(prefix) && !args.sandbox_permissions) return
+          (args.code?.startsWith(prefix) || args.code?.startsWith(connectPrefix)) && !args.sandbox_permissions) return
       if (typeof args.code !== 'string' || args.sandbox_permissions ||
           /\b(import|require|process|eval|Function|fetch|WebSocket|globalThis)\b/.test(args.code)) return 'Only the CUA API is available'
       return
@@ -91,8 +94,11 @@ export function apply(ctx) {
     try {
       const tools = ctx.tools.getAll(agent).map(t => t.name)
       assert.ok(tools.includes('cua_run_code'), tools.join(','))
+      const text = interaction ? interactionPrompt(spec, app, group)
+        : (suite === 'macro' || suite === 'macroPulse') && group === 'flow'
+          ? macroPrompt(spec, app, suite === 'macroPulse') : prompt(spec, app, group)
       const message = { role: 'user', id: randomUUID(), source: { kind: 'user' },
-        content: [{ type: 'text', text: interaction ? interactionPrompt(spec, app, group) : prompt(spec, app, group) }] }
+        content: [{ type: 'text', text }] }
       current = { agent, receipt: spec.until, start: now(), row }
       const submitted = Date.now()
       agent.followup(message)

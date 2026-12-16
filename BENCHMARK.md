@@ -88,3 +88,19 @@
 [单应用任务](https://github.com/howtomakeaname/dsh-skydive/blob/main/bench/apps/README.md) · [合成窗口](https://github.com/howtomakeaname/dsh-skydive/blob/main/bench/online/README.md) · [长程浏览器](https://github.com/howtomakeaname/dsh-skydive/blob/main/bench/long/README.md) · [单步调度](https://github.com/howtomakeaname/dsh-skydive/blob/main/bench/README.md#单步执行开销) · [语音转写](https://github.com/howtomakeaname/dsh-skydive/blob/main/bench/voice/README.md)
 
 在 [2048 双路实录](https://github.com/howtomakeaname/dsh-skydive/blob/main/bench/long/README.md#2048-双路实录)中，四组完整对照都到达 100 分。Skydive 四次都更快，整轮时间的逐对降幅中位数为 82.9%。两边独立随机开局，内置程序出现执行错误。另一次配对中内置遇到锁屏，Skydive 耗时 54.84 秒，两边均从头补跑。在早期 [2048 长局](https://github.com/howtomakeaname/dsh-skydive/blob/main/bench/long/10k-result.json) 中，内置工具约 741 秒达到 10000 分，Skydive 在 900 秒内最高得到 6608 分。单步调度、语音转写和不调用模型的[真实窗口检查](https://github.com/howtomakeaname/dsh-skydive/blob/main/bench/office/direct-checks.jsonl)也各自单独计量。
+
+## macro 两步 lookup 对照（本地候选）
+
+`bench/online` 的 `FLOW_SUITE=macro` 与 `FLOW_SUITE=macroPulse` 新增 5 次配对：同一个 lookup 任务拆成 `search` → `pick` 两个 `when/do/expect` 步骤。每组分别给内置 `cua_run_code` 与 `cua_flow macro` 的提示；flow 组的提示直接给出两步 macro 计划，因此测的是宏执行器与检查点机制，不是模型自行规划。
+
+| 指标 | 内置 cua_run_code | macro | macro + pulse |
+|---|---:|---:|---:|
+| 通过 | 5/5 | 5/5 | 5/5 |
+| 整轮中位 | 5532 ms | 3096 ms（−44%） | 4249 ms（−11%） |
+| 模型请求中位 | 6 | 3 | 3 |
+| 工具调用中位 | 4 | 1 | 1 |
+| `getState` reads 总和 | 20 | 35 | 35 |
+| screenshot 次数 | 0 | 0 | 10 |
+| totalTokens 总和 | 157,341 | 88,082 | 88,225 |
+
+结论：`macro` 在这类有明确检查点的任务上明显减少模型请求和工具调用；`pulse:true`（250ms 截图哈希门控）在条件立即满足的任务上不省 AX reads，反向增加了 2 次 screenshot/trial，因此默认保持 `false`。

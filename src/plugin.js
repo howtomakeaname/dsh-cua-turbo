@@ -14,7 +14,7 @@ const string = description => ({ type: 'string', description })
 const parameters = {
   type: 'object', required: ['op'], additionalProperties: false,
   properties: {
-    op: { type: 'string', enum: ['apply', 'task', 'act', 'observe', 'watch', 'windows', 'apps', 'status', 'history', 'stop'],
+    op: { type: 'string', enum: ['apply', 'task', 'act', 'macro', 'observe', 'watch', 'windows', 'apps', 'status', 'history', 'stop'],
       description: 'Use apply for labeled changes or task for adaptive work. observe is read-only.' },
     app: string('有进程号时将该数字原样作为字符串传入。Use the exact PID string when supplied. Otherwise use the application selector. DSH may launch after approval.'),
     windowId: string('首次 observe 只传 app，省略 windowId。Only use a windowId returned for this app, never a process ID.'),
@@ -30,6 +30,12 @@ const parameters = {
     until: string('Optional short literal receipt that appears only after success and is absent at the start. Never use already visible text, a field echo or a sentence. Omit when no independent receipt is known.'),
     timeoutMs: { type: 'integer', description: 'Per observation wait, 1..15000 ms.' },
     rounds: { type: 'integer', description: 'task planner bursts, 1..12, default 3. refresh continues after a changed frame; until is optional.' },
+    steps: { type: 'array', minItems: 1, maxItems: 12,
+      description: 'macro only. Ordered steps: each has optional when (short AX text to wait for), required do (a command plan, same syntax as act), optional expect (short AX receipt), optional id and timeoutMs (1..15000). The step waits for when, runs do, then requires expect before continuing.',
+      items: { type: 'object', required: ['do'], additionalProperties: false, properties: {
+        id: { type: 'string' }, when: { type: 'string' }, do: { type: 'string' },
+        expect: { type: 'string' }, timeoutMs: { type: 'integer' } } } },
+    pulse: { type: 'boolean', description: 'macro only. Wait for when with a 4fps screenshot-hash gate: skip AX reads while the screenshot hash is unchanged. Default false uses the ordinary AX watch.' },
     reuseMs: { type: 'integer', description: 'Opt in to one recent AX frame for a single find/invoke. Requires matching frame and windowId, max 500 ms.' },
     screenOnly: { type: 'boolean', description: 'Screenshot without reading AX. For canvas observation, pointer input and frame change detection only.' },
     vision: { type: 'boolean', description: 'Include a DSH window screenshot. Off by default.' },
@@ -58,6 +64,12 @@ function repeatedTabTitle(tree) {
 }
 
 function feedback(result) {
+  if (result.macro && result.status === 'matched') {
+    return 'Macro complete. Verify the requested final state in the returned tree; do not repeat the completed steps.'
+  }
+  if (result.macro) {
+    return `Macro stopped after ${result.completed ?? 0} completed step(s): ${result.status}. Read the current state and decide the next step; do not replay the completed steps.`
+  }
   if (result.includeMenus && result.status === 'observed') {
     return '只使用当前可用的 AXMenuItem。核对命令和选区后，传 op="act", includeMenus=true, frame=本次帧, plan="invoke 编号" 和已授权的 mode。不要点击菜单坐标。每条命令后核对选区和结果。'
   }
@@ -153,7 +165,7 @@ export function apply(ctx, config = {}) {
   ctx.tools.register({
     name: 'cua_flow', parameters: schema, output: { schema: {}, render },
     guidance: { order: 'TOOL_COMPUTER_USE', text: instructions },
-    description: '电脑操作。后台执行传 mode="background"，省略只预览。已知标签的菜单、表单、开关或文档修改优先一次 apply。多个同类菜单用 apply 的 items。需动态读取时一次 task 传完整 goal。工具自动观察、执行、回读。Use act for a fixed plan. Never supply both plan and goal.',
+    description: '电脑操作。后台执行传 mode="background"，省略只预览。已知标签的菜单、表单、开关或文档修改优先一次 apply。多个同类菜单用 apply 的 items。需动态读取时一次 task 传完整 goal。工具自动观察、执行、回读。Use act for a fixed plan; use macro for ordered when → do → expect steps. Never supply both plan and goal.',
     async execute(args, exec) {
       const { agent } = exec
       if (!agent || exec.host) throw new Error('A local DSH agent is required')

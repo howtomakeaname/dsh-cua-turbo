@@ -31,6 +31,15 @@ Use the current frame for numeric targets. Coordinates are in thousandths
 of the target window. Omit mode for a preview. Choose `background` for authorized input,
 and use `drive` only with explicit permission for foreground input.
 
+When several known steps each wait for a literal checkpoint, use `op:"macro"` with
+`steps:[{when:"…", do:"…", expect:"…", timeoutMs:…}]`: it waits for `when` in the AX tree,
+runs `do` (same command syntax as `act`), then requires `expect` before the next step.
+`completed` tells you how many steps succeeded; on a timeout read the tree and do not replay
+completed steps. Pass `goal` with a macro to let it hand a stopped macro to `task`
+(`fallback:"task"`); otherwise read the tree yourself. Use `task` instead when the next label/result is not known in advance.
+Set `pulse:true` when a `when` is expected to wait a long time: it samples a screenshot every 250ms
+and only reads AX after the screenshot hash changes. Ordinary quick waits can omit it.
+
 For long forms, use `query` to select literal alternatives such as `AXCheckBox|AXTextField`.
 To verify a binary checkbox use `expect Alerts = 1` (on) or `expect Alerts = 0` (off).
 For plain-text-only paragraph editors, inspect the document first. Use `replace-lines [["old","new"]]`

@@ -90,6 +90,27 @@
 
 `fill`、`check` 和 `uncheck` 使用完整标签，跳过已满足的状态。有独立回执的固定计划如果一开始就匹配，可能直接跳过输入。不要根据弹窗出现前的编号操作弹窗。
 
+## 有先后条件时用 macro
+
+当每一步都依赖一个可文字核对的界面检查点时，用 `macro` 一次交给插件按顺序等条件、执行、再核对：
+
+```json
+{
+  "op": "macro",
+  "app": "Projects",
+  "windowId": "42",
+  "mode": "background",
+  "goal": "把 Owner 改成 Mira 并保存",
+  "pulse": true,
+  "steps": [
+    {"id": "edit-owner", "when": "Owner", "do": "fill Owner = Mira", "expect": "Mira", "timeoutMs": 3000},
+    {"id": "save", "do": "find Save", "expect": "Changes saved", "timeoutMs": 3000}
+  ]
+}
+```
+
+每步先等 `when`（AX 树短文字），再做 `do`（同 `act` 的指令语言），`expect` 没在期限内出现就停下并返回当前状态；`completed` 是已完成步骤数。加 `pulse:true` 会用 4fps 截图哈希门控等待，截图不变就不读 AX（适合等得久的状态）。它是固定步骤而不是规划器；界面变化不在你的预期内时，传了 `goal` 就会自动回退到现有 `task` planner 接续（返回 `fallback:"task"`），没传则只返回状态；也可以直接用 `task`。
+
 ## 需要看下一屏时用 task
 
 ```json
