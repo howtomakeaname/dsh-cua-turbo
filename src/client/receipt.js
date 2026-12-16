@@ -29,9 +29,11 @@ export function evidence() {
 
 export function outcome(summary) {
   if (summary.stopped) return 'unverified'
+  if (summary.verified === false) return 'unverified'
   if (!summary.calls) return 'no-call'
   if (summary.status === 'select-window') return 'select-window'
   if (summary.failures || !['matched', 'observed', 'dispatched', 'listed'].includes(summary.status)) return 'unverified'
+  if (summary.verified === true && summary.reads && summary.status === 'matched') return 'matched'
   if (!summary.inputs) return summary.reads ? 'observed' : 'no-input'
   return summary.status === 'matched' && summary.calls === 1 ? 'matched' : 'dispatched'
 }
@@ -40,7 +42,7 @@ export function outcome(summary) {
 // acknowledgement does not establish that the intended field changed.
 export function timeline(timing, inputs) {
   if (!timing) return ''
-  const stages = [['firstToolMs', '调工具'], ['firstAppMs', '定位'], ['firstReadMs', '读窗口'],
+  const stages = [['planMs', '规划'], ['firstToolMs', '调工具'], ['firstAppMs', '定位'], ['firstReadMs', '读窗口'],
     ['firstAckMs', '首个输入回执'], ['totalMs', '总计']]
   const parts = stages.filter(([key]) => Number.isFinite(timing[key]) && (key !== 'firstAckMs' || inputs > 0))
     .map(([key, label]) => label + ' ' + (timing[key] / 1000).toFixed(2) + 's')
@@ -68,18 +70,24 @@ export async function windowTask({ app, goal }, execute, ask, signal) {
   signal.throwIfAborted()
   if (first?.status !== 'select-window' || first.metrics?.dispatched !== 0 || !Array.isArray(first.windows)) return first
   const candidates = first.windows.filter(w => w.isOnScreen && w.onCurrentSpace !== false && w.windowId)
-  if (!candidates.length || candidates.length > 40) return first
+  const windowId = await chooseWindow(candidates, ask, async () => (await execute({ op: 'windows', app })).windows, signal)
+  if (!windowId) return first
+  return execute({ ...args, windowId })
+}
+
+export async function chooseWindow(candidates, ask, refresh, signal) {
+  if (!candidates.length || candidates.length > 40) return
   const labels = candidates.map(w => {
     const title = String(w.title || '未命名窗口').replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 90)
     return title + '  ·  ' + (w.bounds ? Math.round(w.bounds.width) + ' × ' + Math.round(w.bounds.height) + '  ·  ' : '') + '#' + w.windowId
   })
   const selected = await ask('选择要操作的窗口。仅本次任务有效。', labels)
   signal.throwIfAborted()
-  if (!Number.isInteger(selected) || !candidates[selected]) return first
+  if (!Number.isInteger(selected) || !candidates[selected]) return
   const { windowId, title } = candidates[selected]
-  const fresh = await execute({ op: 'windows', app })
+  const fresh = await refresh()
   signal.throwIfAborted()
-  if (!fresh.windows?.some(w => w.windowId === windowId && w.title === title &&
-      w.isOnScreen && w.onCurrentSpace !== false)) return first
-  return execute({ ...args, windowId })
+  if (!fresh?.some(w => w.windowId === windowId && w.title === title &&
+      w.isOnScreen && w.onCurrentSpace !== false)) return
+  return windowId
 }

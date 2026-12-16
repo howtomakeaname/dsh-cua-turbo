@@ -58,10 +58,15 @@ function desktop() {
   async function call(method, p) {
     if (method === 'getCapabilities') return { sessionLocked: false, keyboard: f.keyboard ?? ['window'] }
     if (method === 'getApp') return { appHandle: p.selector, bundleId: p.selector === 'Chrome' ? goal.source.bundle : goal.dest.bundle }
-    if (method === 'listWindows') return [{ windowId: 'A', title: 'App', isOnScreen: true }]
+    if (method === 'listWindows') {
+      const windows = [{ windowId: 'A', title: 'App', isOnScreen: true }]
+      if (p.appHandle === 'Chrome' && f.ambiguous) windows.push({ windowId: 'C', title: 'Other', isOnScreen: true })
+      return windows
+    }
     if (method === 'getState') return { ...p, snapshotId: String(++n), focusedWindowId: p.appHandle === 'Lark' && f.opened ? 'B' : 'A',
       tree: p.appHandle === 'Chrome' ? doc.replace('#start', f.hash)
-        : p.windowId === 'A' ? '- [8] AXButton "odd\\q"\n- [9] AXButton "搜索（⌘＋K）"' : editor(f.revert && f.typed && ++f.frames > 1 ? 'Old' : f.value, f.selected, f.atStart).replace('Area focused', f.blur ? 'Area' : 'Area focused') }
+        : p.windowId === 'A' ? '- [8] AXButton "odd\\q"\n- [9] AXButton "搜索（⌘＋K）"' : editor(f.typed && ++f.frames > 1 && f.revert ? 'Old' : f.partial && f.frames === 1 ? f.value.slice(0, 2) : f.value,
+          f.selected, f.atStart).replace('Area focused', f.blur ? 'Area' : 'Area focused') }
     if (method === 'invoke') assert.equal(p.snapshotId, String(n))
     f.inputs.push(method)
     if (p.appHandle === 'Chrome') f.hash = f.wrongChapter ? '#sub' : '#parent'
@@ -90,7 +95,7 @@ function desktop() {
   }
   f.go = async (options = {}) => {
     const e = evidence()
-    const result = await transfer({ ...goal, ...options }, call, f.stop.signal, { receipt: e.add, previous: f.previous })
+    const result = await transfer({ ...goal, ...options }, call, f.stop.signal, { receipt: e.add, previous: f.previous, ask: f.ask })
     return { ...result, ...e.summary }
   }
   return f
@@ -143,4 +148,22 @@ test('app-only input requires a fresh focus and complete selection', async () =>
   const f = Object.assign(desktop(), { keyboard: [] })
   assert.equal((await f.go()).verified, false)
   assert.deepEqual(f.inputs, [])
+})
+
+test('partial typing may settle without another input, and a verified no-op sends none', async () => {
+  const f = Object.assign(desktop(), { partial: true })
+  assert.equal((await f.go()).verified, true)
+  assert.deepEqual(f.inputs, ['typeText'])
+  assert.equal((await f.go()).inputs, 0)
+})
+
+test('multiple eligible browser windows need a current user selection', async () => {
+  const f = Object.assign(desktop(), { ambiguous: true })
+  assert.equal((await f.go()).verified, false)
+  f.ask = async (_, titles) => {
+    assert.equal(titles.length, 2)
+    return 0
+  }
+  assert.equal((await f.go()).verified, true)
+  assert.deepEqual(f.inputs, ['typeText'])
 })

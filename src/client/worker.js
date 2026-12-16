@@ -1,6 +1,8 @@
 // Loaded only in the client's isolated DSH process.
 import { continuation } from './continuation.js'
-import { driverDispatch } from '../dsh.js'
+import { createDriver, driverDispatch } from '../dsh.js'
+import { lookupScope, planLookup } from './lookup.js'
+import { transfer } from './transfer.js'
 import { evidence, failedReceipt, windowTask, withinBudget, localConsent } from './receipt.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -29,6 +31,7 @@ const guidance = [
 
 export function apply(ctx) {
   let current
+  const previous = {}
   async function ask(job, question, choices) {
     if (job.stopped || job.ask) return false
     const token = randomUUID()
@@ -49,11 +52,14 @@ export function apply(ctx) {
     if (!allowed) job.stop()
     return { answers: [{ id: q.id, selected: [allowed ? q.intent.approve : q.intent.reject] }] }
   }, { global: true })
+  function record(job, value, error) {
+    job.receipts.add(value, error)
+    const { calls, inputs } = job.receipts.summary
+    emit({ id: job.id, progress: 'DSH 回执 ' + calls + ' 次 · 输入 ' + inputs + ' 次' })
+  }
   ctx.on('tools/result', (exec, result) => {
     if (current?.agent && current.agent === exec.agent && current.kind === 'task' && exec.name === 'cua_flow') {
-      current.receipts.add(result.isError ? failedReceipt(result.error) : result.value, result.isError)
-      const { calls, inputs } = current.receipts.summary
-      emit({ id: current.id, progress: 'DSH 回执 ' + calls + ' 次 · 输入 ' + inputs + ' 次' })
+      record(current, result.isError ? failedReceipt(result.error) : result.value, result.isError)
     }
   })
   ctx.on('session/event', (session, event) => {
@@ -98,6 +104,43 @@ export function apply(ctx) {
   // A fresh, idle agent has no user turn and cannot run tools. Construct
   // it during the previous turn's cleanup or while the user is speaking.
   let prepared
+  async function lookup(job, agent, text, signal) {
+    if (process.env.DSH_SKYDIVE_STANDALONE !== '1' || process.env.DSH_SKYDIVE_FAST_LOOKUP === '0') return
+    const scope = lookupScope(text)
+    if (!scope) return
+    const timing = job.timing
+    const driver = createDriver(ctx, { agent, deferContext() {}, concludeTurn() {} })
+    const invoke = async (method, params) => {
+      if (method !== 'getCapabilities') timing.firstToolMs ??= job.elapsed()
+      const at = job.elapsed()
+      const value = await driver.call(method, params, signal)
+      timing.nativeMs = (timing.nativeMs ?? 0) + job.elapsed() - at
+      if (method === 'getApp') timing.firstAppMs ??= job.elapsed()
+      if (method === 'getState') timing.firstReadMs ??= job.elapsed()
+      if (value?.dispatched === true) timing.firstAckMs ??= job.elapsed()
+      return value
+    }
+    // Overlap the driver's cold start with intent classification. This
+    // probe never opens an application or obtains any window contents.
+    const [plan, capabilities] = await Promise.all([
+      planLookup(ctx, agent, text, signal, scope).then(plan => {
+        timing.planMs = job.elapsed()
+        return plan
+      }),
+      invoke('getCapabilities', {}).catch(() => null),
+    ])
+    signal.throwIfAborted()
+    if (!plan) return
+    const result = await transfer(plan, invoke, signal, {
+      capabilities, ask: (question, choices) => ask(job, question, choices),
+      previous, receipt: value => record(job, value),
+      progress: progress => emit({ id: job.id, progress }),
+    })
+    const summary = job.receipts.summary
+    summary.status = result.verified ? 'matched' : 'unverified'
+    summary.verified = result.verified
+    return { summary, answer: result.answer }
+  }
   function prepare() {
     return ctx.agents.create({ sessionId: randomUUID(), meta: { cwd: process.cwd() },
       agentOptions: { ...ctx.agentDefaultModel.currentSelection(), reasoningEffort: 'off', maxTokens: 2048 },
@@ -149,12 +192,15 @@ export function apply(ctx) {
         }, (question, choices) => ask(job, question, choices), signal)
         job.receipts.add(receipt)
         value = { summary: job.receipts.summary }
-      } else {
-        agent.followup({ role: 'user', id: randomUUID(), source: { kind: 'user' },
-          content: [{ type: 'text', text: guidance + '\n用户委托\n' + text }] })
-        await agent.whenIdle()
-        value = { summary: job.receipts.summary, answer: job.answer }
-      }
+      } else if (kind === 'task') {
+        value = await lookup(job, agent, text, signal)
+        if (!value) {
+          agent.followup({ role: 'user', id: randomUUID(), source: { kind: 'user' },
+            content: [{ type: 'text', text: guidance + '\n用户委托\n' + text }] })
+          await agent.whenIdle()
+          value = { summary: job.receipts.summary, answer: job.answer }
+        }
+      } else throw new Error('Unknown desktop task')
       signal.throwIfAborted()
       if (value?.summary) value.timing = { ...job.timing, totalMs: job.elapsed() }
       return value

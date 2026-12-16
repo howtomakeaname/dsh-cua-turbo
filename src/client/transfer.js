@@ -1,3 +1,4 @@
+import { chooseWindow } from './receipt.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 
@@ -107,7 +108,7 @@ const visible = w => w.isOnScreen && w.onCurrentSpace !== false
 
 // A local state machine owns all I/O. Never retry an input or hand the
 // request to a second executor once this path has accepted it.
-export async function transfer(plan, invoke, signal, { receipt, previous = {}, progress = () => {}, capabilities }) {
+export async function transfer(plan, invoke, signal, { receipt, ask, previous = {}, progress = () => {}, capabilities }) {
   const call = async (method, params) => {
     signal.throwIfAborted()
     const result = await invoke(method, params, signal)
@@ -117,13 +118,16 @@ export async function transfer(plan, invoke, signal, { receipt, previous = {}, p
   async function bind({ selector, bundle, window }) {
     const app = await call('getApp', { selector })
     requireState(app.bundleId === bundle && app.appHandle, '应用与请求不符')
-    const windows = await call('listWindows', { appHandle: app.appHandle })
+    const refresh = () => call('listWindows', { appHandle: app.appHandle })
+    const windows = await refresh()
     // An explicitly selected background window can expose a live AX tree
     // even when macOS reports no on-screen bounds. Never infer a hidden ID.
     const candidates = windows.filter(w => window ? w.windowId === window && w.onCurrentSpace !== false :
       visible(w) && w.title?.trim())
-    requireState(candidates.length === 1, '需要一个明确的应用窗口')
-    return { appHandle: app.appHandle, windowId: candidates[0].windowId }
+    const windowId = candidates.length === 1 ? candidates[0].windowId :
+      !window && ask && await chooseWindow(candidates, ask, refresh, signal)
+    requireState(windowId, '需要一个明确的应用窗口')
+    return { appHandle: app.appHandle, windowId }
   }
   async function read(target, maxElements) {
     const state = await call('getState', { ...target, maxElements, maxDepth: 40 })
