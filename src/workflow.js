@@ -11,7 +11,7 @@ export const workflowOptions = {
     } } },
   read: labels('apply items only. Read these exact text field labels in each dialog, then submit Cancel. Returns collected values.'),
   menu: { type: 'string', description: 'apply only. Open a unique popup/menu button containing this item name.' },
-  path: labels('apply only. Invoke unique labels in order, for example a settings page or menu command.'),
+  path: labels('apply only. Invoke unique labels in order. Each label is already clicked. Omit the final submit button.'),
   fields: pairs('apply only. Exact [field label, value] pairs. Read back each write.'),
   enable: labels('apply only. Checkbox labels to turn on.'),
   disable: labels('apply only. Checkbox labels to turn off.'),
@@ -94,11 +94,17 @@ export function compile(args) {
     return name
   }
   if (menu !== undefined) lines.push('menu ' + clean(menu))
-  for (const label of list(path)) lines.push('find ' + clean(label))
+  for (const label of list(path)) lines.push('find ' + clean(label).trim())
   for (const [label, value] of entries(fields)) lines.push('fill ' + unique(label) + ' = ' + value)
   for (const label of list(enable)) lines.push('check ' + unique(label))
   for (const label of list(disable)) lines.push('uncheck ' + unique(label))
-  if (submit !== undefined) lines.push('submit ' + clean(submit))
+  if (submit !== undefined) {
+    const title = clean(submit).trim()
+    // A final path entry already invokes the button. Keep the stricter
+    // submit lookup when both fields describe the same adjacent action.
+    if (lines.at(-1) === 'find ' + title) lines.pop()
+    lines.push('submit ' + title)
+  }
   if (replacements !== undefined) {
     if (lines.length) throw new Error('Document replacement must be the only workflow')
     lines.push('key cmd+a', documentStep(replacements), 'key cmd+s')

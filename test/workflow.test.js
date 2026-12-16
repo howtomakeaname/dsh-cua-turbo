@@ -19,6 +19,17 @@ test('compile a label workflow without changing user data or allowing extra inst
   }
 })
 
+test('a path ending on the submit button dispatches one input, without dropping intervening edits', async () => {
+  const d = fixture()
+  const args = compile({ ...request, path: ['Increment'], submit: 'Increment' })
+  assert.equal(args.plan, 'submit Increment')
+  const result = await run(args, d, new AbortController().signal)
+  assert.equal(result.metrics.dispatched, 1)
+  assert.match(d.tree, /Count 1/)
+  assert.equal(compile({ ...request, path: ['Edit'], fields: [['Name', 'new']], submit: 'Edit' }).plan,
+    'find Edit\nfill Name = new\nsubmit Edit')
+})
+
 test('the popup, a dynamic menu and its dialog use only current observations', async () => {
   const d = fixture()
   d.tree = '- [1] AXRow "Alpha"\n- [2] AXPopUpButton "Alpha actions"'
