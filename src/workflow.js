@@ -106,12 +106,44 @@ export function compile(args) {
   return { ...base, op: 'act', plan: lines.join('\n') }
 }
 
-// Only accept an entire, unambiguous sentence. The button and field must both
-// have exact AX titles. Never concatenate dictated text into an action plan.
+// Local form macros are an optimization, never a guessed parse. Strip only a
+// closed set of trailing scope restatements, then require the entire sentence
+// to match the single edit+save template. Anything with a condition, negation,
+// extra clause or punctuation inside the label/value falls back to the planner.
+const scopeTails = [
+  /(?:[，,。;；\s]+)(?:只|仅)(?:操作|改|修改|动|看)?(?:这个|当前|此)?窗口(?:即可)?[。！!]?$/u,
+  /(?:[，,。;；\s]+)(?:只|仅)(?:改|修改|动)(?:这|此)?(?:一|1)?项[。！!]?$/u,
+  /(?:[，,。;；\s]+)(?:其余|其他)(?:字段|内容|选项)?(?:都)?(?:保持)?不变[。！!]?$/u,
+  /(?:[，,。;；\s]+)(?:其他|其余)(?:窗口)?(?:不要|别)(?:改|动|操作)[。！!]?$/u,
+]
+
+function normalizeFormSentence(goal) {
+  if (typeof goal !== 'string' || /[\x00-\x1f\x7f\u2028\u2029]/u.test(goal)) return
+  let text = goal.trim()
+  for (let changed = true; changed;) {
+    changed = false
+    for (const tail of scopeTails) {
+      const next = text.replace(tail, '').trim()
+      if (next !== text) { text = next; changed = true }
+    }
+  }
+  return text.replace(/[。！!]+$/u, '').trim()
+}
+
 export function formGoal(goal) {
-  const match = /^把([\p{L}\p{N} _-]{1,48}?)改为([\p{L}\p{N} _.-]{1,128}?)[，,]?\s*然后(?:点击)?保存[。！]?$/u.exec(goal.trim())
+  const sentence = normalizeFormSentence(goal)
+  if (!sentence) return
+  const match = /^(?:请\s*)?(?:把|将)([\p{L}\p{N}_.-]{1,48}?)(?:改为|改成)([\p{L}\p{N}_.-]{1,128}?)\s*(?:[，,]\s*)?然后\s*(?:点击\s*)?保存$/u.exec(sentence)
   if (!match) return
   const [, label, value] = match.map(s => s.trim())
-  if (!label || !value || /然后|改为|不要|取消|不保存/.test(label + value)) return
+  // This fast path is an optimization, never a sentence parser. Reject any
+  // negation, condition, scope qualifier or additional clause; the planner can
+  // still handle those goals with full context. Restricting to one literal
+  // token also avoids treating English clauses (e.g. "Alice if you can") as values.
+  const guard = /别|勿|莫|不要|不用|无需|不得|不能|若|要是|如果|假如|除非|否则|只|仅|其余|其他|并且|而且|同时|然后|改为|改成|取消|不保存|再把|再改|再点击/u
+  if (!label || !value || guard.test(label + value) ||
+      /^(?:if|unless|not|no|only|else|then|and|or|but|except|save|cancel)$/i.test(label) ||
+      /^(?:if|unless|not|no|only|else|then|and|or|but|except|save|cancel)$/i.test(value)) return
+  if (/\s/.test(label + value)) return
   return [{ op: 'fill', name: label, text: value }, { op: 'save', name: '保存' }]
 }

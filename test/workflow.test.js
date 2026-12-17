@@ -136,8 +136,8 @@ test('a full document pair is positional, with exact selected text and a verifie
       assert.equal((await result).status, 'value-mismatch')
       assert.deepEqual(inputs, ['a', 'paste'])
     } else {
-      await assert.rejects(result, /exact selected|Select all/)
-      assert.deepEqual(inputs, ['a'])
+      await assert.rejects(result, /Whole document|exact selected|Select all/)
+      assert.deepEqual(inputs, ['changed', 'reordered', 'extra'].includes(scenario) ? [] : ['a'])
     }
   }
   for (const replacements of [[['A\nB', 'C\nD\nE']], [['A\nB', 'C']], [['A\nB', 'C\nD'], ['E', 'F']]]) {

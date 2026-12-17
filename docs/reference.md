@@ -14,7 +14,7 @@
 | 读控件、定位标签或截图 | observe | app、windowId、可选 query、vision、screenOnly 或 table |
 | 等待窗口变化或指定文字 | watch | frame 或 until、timeoutMs |
 | 应用一组变更 | apply | menu、path、fields、enable、disable、submit、items 或 replacements |
-| 执行固定指令 | act | plan、mode、可选 frame 和 until |
+| 执行固定指令 | act | plan、mode、可选 frame、until 和 sameSnapshot |
 | 流式规划或本地快捷指令 | task | goal、mode、可选 until 和 rounds（默认 3，最多 12） |
 | 打开本机语音面板（需启用） | voice | app、windowId、可选 mode |
 | 查本 Agent 最近 20 次耗时或停止当前操作 | history、stop | 无 |
@@ -45,6 +45,8 @@
 | `unverified`、`no-progress`、`timeout` | 检查是否仍在加载、弹窗是否遮挡或目标文字是否正确 |
 
 `until` 和 `expect` 默认在辅助功能树中匹配不区分大小写的文字片段。选用只在成功后出现的短文字。表单提交后的回执需要出现在可编辑控件之外。仅设置字段时优先检查字段值。
+
+`act` 可显式传 `sameSnapshot: true` 优化连续按键：仅在完整、非安全输入的树中，计划为 2–8 个可由同一快照唯一定位的单字符按钮（数字、字母或基础算术键）时，才复用该快照派发并统一回读一次。重复按键表示重复输入，不在批内去重；同帧已按过的键或相同序列会返回 `repeat-blocked`，中途失败也会保留已派发按键的保护记录。任何文字按钮、风险控件、缺焦或模糊匹配都会在首个输入前退回逐键读取的常规路径。
 
 源码版在 Calc 提供单个可识别的名称框时，会在未按 `query` 过滤的观察中返回 `activeCell` 和 `gridFocused`。焦点未确认时请先聚焦工作表。用方向键定位后，在键入内容前加一行 `expect activeCell=C4`。这会核对名称框、表格焦点和实际获得焦点的单元格，证据不足时停止。点击带地址的单元格控件也会复核选区。坐标点击和其他表格程序没有这项自动检查。此功能未包含在 npm 0.3.0 中。
 
