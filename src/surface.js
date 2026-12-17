@@ -104,6 +104,84 @@ export function contains(text, query) {
   return text.toLowerCase().includes(query.toLowerCase())
 }
 
+// Editable values prove what was entered, not that a later action completed.
+// Window titles are often stale during transitions, so prefer live rows
+// (static text, headings, buttons, toast groups) and use a title only when the
+// tree exposes no other non-editable carrier at all.
+export function containsVisible(view, query) {
+  const rows = view.tree.split('\n').filter(row => !/\bAX(?:Secure)?(?:TextField|TextArea|ComboBox)\b/.test(row))
+  const live = rows.filter(row => !/\bAXWindow\b/.test(row))
+  return (live.length ? live : rows).some(row => contains(row, query))
+}
+
+// Parse the provider's AX row into role/title without letting ids, values,
+// flags or geometry leak into label matching. The title is the first quoted
+// string after the role that is not the value of a key=value attribute.
+// description is a semantic fallback when no visible title exists.
+function semanticText(text) {
+  let depth = 0, fallback
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+    if (char === '"' && depth === 0) {
+      let end = i + 1
+      while (end < text.length) {
+        if (text[end] === '\\') { end += 2; continue }
+        if (text[end] === '"') break
+        end++
+      }
+      const raw = text.slice(i, end + 1)
+      let value
+      try { value = JSON.parse(raw) } catch { return fallback }
+      const prefix = text.slice(0, i).trimEnd()
+      if (prefix.endsWith('=')) {
+        const key = /([\w-]+)\s*=$/.exec(prefix)?.[1]?.toLowerCase()
+        if (typeof value === 'string' && ['description', 'title', 'aria-label'].includes(key)) fallback ??= value
+      } else if (value) return value
+      i = end
+      continue
+    }
+    if (char === '[') depth++
+    else if (char === ']') depth = Math.max(0, depth - 1)
+  }
+  return fallback ?? null
+}
+
+function rowTitle(row) {
+  const m = /^\s*-?\s*\[([\w.:-]+)\]\s+(AX\w+)\b(.*)$/u.exec(row)
+  if (!m) return
+  return { id: m[1], role: m[2], title: semanticText(m[3]), disabled: /\bdisabled\b/.test(m[3]) }
+}
+
+const nonFindRole = /^AX(?:StaticText|Heading|Group|Window|WebArea|ScrollArea|Image|MenuBar)$/u
+
+function findRows(view) {
+  if (view.incomplete || [...view.elements.values()].includes(null)) return
+  const rows = []
+  for (const row of view.elements.values()) {
+    const item = rowTitle(row)
+    if (item?.title && !nonFindRole.test(item.role)) rows.push(item)
+  }
+  return rows
+}
+
+export function hasFindable(view, query) {
+  const rows = findRows(view)
+  return !!rows?.some(item => contains(item.title, query))
+}
+
+function findOne(view, query) {
+  const rows = findRows(view)
+  if (!rows) throw new Error('Incomplete or ambiguous control tree')
+  // Exact title wins even when other controls contain the text as a substring.
+  // Values, ids and flags no longer participate in a label lookup.
+  const exact = rows.filter(item => item.title.toLowerCase() === query.toLowerCase())
+  if (exact.length === 1) return exact[0].id
+  if (exact.length > 1) throw new Error('Need one unambiguous match in a complete window tree')
+  const hits = rows.filter(item => contains(item.title, query))
+  if (hits.length === 1) return hits[0].id
+  throw new Error('Need one unambiguous match in a complete window tree')
+}
+
 // AX bounds are global display points. Guide markers use the same window ratios as input.
 function marker(step, row, bounds) {
   if (step.from) return { from: step.from, to: step.to }
@@ -128,16 +206,7 @@ export function resolve(step, view, target, mode) {
     id = hits[0][0]
   }
   if (step.op === 'find') {
-    const hits = [...view.elements].filter(([, label]) => label &&
-      !/^\s*-?\s*\[[^\]]+\] AX(?:StaticText|Heading|Group|Window|WebArea)\b/.test(label) && contains(label, step.text))
-    // Prefer a unique full title over longer alternatives. Only disambiguate when
-    // every candidate has a recognized title. Never use selection order as a tie-break.
-    const controls = hits.map(([, label]) => describe(label))
-    const exact = controls.filter(item => item?.name.toLowerCase() === step.text.toLowerCase())
-    if (view.incomplete || [...view.elements.values()].includes(null)) throw new Error('Incomplete or ambiguous control tree')
-    if (exact.length === 1 && controls.every(Boolean)) id = exact[0].id
-    else if (hits.length === 1) id = hits[0][0]
-    else throw new Error('Need one unambiguous match in a complete window tree')
+    id = findOne(view, step.text)
   }
   if (id !== undefined) {
     row = view.elements.get(id)
@@ -204,7 +273,11 @@ export function resolve(step, view, target, mode) {
   if (!caps.methods.includes(method)) throw new Error('Unavailable operation: ' + method)
   const system = drive && ['pressKey', 'click', 'mouseMove', 'drag'].includes(method)
   if (system && !caps.systemInput) throw new Error('System input is disabled in DSH')
-  const op = { method, params: { ...scope, ...params, ...(system && { useSystemInput: true }) } }
+  // On macOS the native provider only emits pointer prepare work for requests
+  // that carry a windowId; invoke/setValue are bound by snapshotId instead.
+  // Other providers keep explicit window scope until their contract is known.
+  const targetScope = (method === 'invoke' || method === 'setValue') && caps.platform === 'macos' ? { appHandle } : scope
+  const op = { method, params: { ...targetScope, ...params, ...(system && { useSystemInput: true }) } }
   const keyRisk = step.op === 'key' && (['return', 'enter', 'delete', 'forwarddelete', 'backspace', 'space'].includes(step.key) ||
     step.mods.some(m => ['control', 'command', 'win'].includes(m)) && !['a', 'c', 'f', 'l', 't', 'tab'].includes(step.key))
   const approval = system || (step.op === 'paste' && /[\n\t]/.test(step.text)) || step.op === 'activate' || keyRisk || costly.test(row?.split(' actions=')[0] ?? '') || costly.test(step.text ?? '') ||
@@ -261,7 +334,7 @@ export class Surface {
     let pause = 35
     for (;;) {
       const view = await this.read()
-      if (matches ? matches(view) : assertion ? satisfies(view, assertion) : until ? contains(view.tree, until) : view.frame !== frame) return true
+      if (matches ? matches(view) : assertion ? satisfies(view, assertion) : until ? containsVisible(view, until) : view.frame !== frame) return true
       const left = deadline - performance.now()
       if (left <= 0) return false
       await delay(Math.min(left, pause), undefined, { signal: this.signal })

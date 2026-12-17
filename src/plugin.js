@@ -6,6 +6,7 @@ import { createDriver } from './dsh.js'
 import { metrics, report, validate } from './run.js'
 import { checkRename, parseTable, renameIndex, tableSchema } from './table.js'
 import { dialogHint } from './dialog.js'
+import { getProgramUrl } from './program-cache.js'
 
 export const name = 'dsh-skydive'
 export const inject = ['tools', 'agents']
@@ -31,6 +32,7 @@ const parameters = {
     timeoutMs: { type: 'integer', description: 'Per observation wait, 1..15000 ms.' },
     rounds: { type: 'integer', description: 'task planner bursts, 1..12, default 3. refresh continues after a changed frame; until is optional.' },
     reuseMs: { type: 'integer', description: 'Opt in to one recent AX frame for a single find/invoke. Requires matching frame and windowId, max 500 ms.' },
+    sameSnapshot: { type: 'boolean', description: 'act only, opt-in keypad burst: reuse one complete snapshot for 2-8 unique single-character buttons (digits, letters, basic arithmetic keys), with no approval needed. Any other button, ambiguous or partial tree falls back to normal per-step reads before input.' },
     screenOnly: { type: 'boolean', description: 'Screenshot without reading AX. For canvas observation, pointer input and frame change detection only.' },
     vision: { type: 'boolean', description: 'Include a DSH window screenshot. Off by default.' },
   },
@@ -173,7 +175,7 @@ export function apply(ctx, config = {}) {
       if (!panel) validate(args)
       if (exec.parent && ctx.tools.get('run_code', agent)) {
         if (panel) throw new Error('Use the voice panel from the standard preset')
-        const url = JSON.stringify(new URL('./ptc.js', import.meta.url).href)
+        const url = JSON.stringify(getProgramUrl('ptc.js'))
         return { status: 'ptc', instruction: 'Initialize once in run_code, then call await flow(args). No input was dispatched.',
           code: 'var { connectFlow } = await import(' + url + '); var flow = connectFlow(() => tools)' }
       }

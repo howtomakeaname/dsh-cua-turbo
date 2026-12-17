@@ -3,16 +3,17 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isEnd, limits, parsePlan, shortcut } from './commands.js'
 import { connect } from './connection.js'
 import { describe, dialogClosed, hasListItem, locate, menuCommand, postcondition, readField, rebind } from './controls.js'
-import { replaceLines, visibleParagraphs } from './paragraphs.js'
+import { preflightReplace, replaceLines, visibleParagraphs } from './paragraphs.js'
 import { decode } from './stream.js'
 import { formGoal } from './workflow.js'
 import { evaluateTable, parseTable, validateTable } from './table.js'
-import { contains, grid, publicFrame, resolve, satisfies, Surface } from './surface.js'
+import { contains, containsVisible, grid, hasFindable, publicFrame, resolve, satisfies, Surface } from './surface.js'
 
 const now = () => performance.now()
+export const PROGRAM_PROTOCOL = 1
 const modes = ['preview', 'guide', 'background', 'drive']
 const operations = ['status', 'apps', 'windows', 'observe', 'watch', 'act', 'task', 'stop', 'history']
-const options = ['op', 'app', 'windowId', 'mode', 'plan', 'goal', 'until', 'frame', 'query', 'vision', 'screenOnly', 'rounds', 'timeoutMs', 'reuseMs', 'table', 'includeMenus']
+const options = ['op', 'app', 'windowId', 'mode', 'plan', 'goal', 'until', 'frame', 'query', 'vision', 'screenOnly', 'rounds', 'timeoutMs', 'reuseMs', 'table', 'includeMenus', 'sameSnapshot']
 const triggers = new Set(['find', 'invoke', 'click', 'menu', 'save'])
 const passive = new Set(['done', 'refresh', 'wait', 'expect', 'show'])
 
@@ -46,6 +47,10 @@ export function validate(args) {
   if (args.mode !== undefined && !modes.includes(args.mode)) throw new Error('Invalid mode')
   if (args.vision !== undefined && typeof args.vision !== 'boolean') throw new Error('Invalid vision flag')
   if (args.includeMenus !== undefined && typeof args.includeMenus !== 'boolean') throw new Error('Invalid includeMenus flag')
+  if (args.sameSnapshot !== undefined && typeof args.sameSnapshot !== 'boolean') throw new Error('Invalid sameSnapshot flag')
+  if (args.sameSnapshot && (args.op !== 'act' || args.mode !== 'background' || args.vision || args.screenOnly || args.includeMenus)) {
+    throw new Error('sameSnapshot is only for a fixed background act plan')
+  }
   if (args.includeMenus) {
     if (!['observe', 'act'].includes(args.op) || args.screenOnly || args.table || args.reuseMs) {
       throw new Error('Use includeMenus with a fresh AX observe or act')
@@ -81,7 +86,7 @@ export function metrics() {
 }
 
 export function report(stats) {
-  return Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, v === null ? null : Math.round(v * 100) / 100]))
+  return Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v * 100) / 100 : v]))
 }
 
 async function* planSteps(driver, request, signal, stats) {
@@ -188,12 +193,16 @@ export async function run(args, driver, signal, stats = metrics()) {
   if (args.frame && args.frame !== initial.frame) return result('stale')
   // A value just pasted or filled is not evidence that a later save took place.
   // Intermediate success must be visible outside editable controls.
-  const confirmed = view => args.until && contains(view.tree, args.until) &&
-    view.tree.split('\n').some(row => !/\bAX(?:TextField|TextArea|ComboBox)\b/.test(row) && contains(row, args.until))
+  const confirmed = view => args.until && containsVisible(view, args.until)
   const submission = Boolean(form) || submits(steps)
   // A planner task may mention a label that is already visible; let the planner
   // confirm the goal instead of treating that label as proof of completion.
-  if (args.until && !planner && (submission ? confirmed(initial) : contains(initial.tree, args.until))) return result('matched')
+  if (args.until && !planner && (submission ? confirmed(initial) : containsVisible(initial, args.until))) return result('matched')
+  if (live && steps) {
+    for (const step of steps) {
+      if (step.changes) preflightReplace(initial, step.changes, step.op === 'replace-document')
+    }
+  }
   const batch = steps?.some(step => step.receipt !== undefined)
   if (batch) {
     const ids = new Set()
@@ -215,6 +224,58 @@ export async function run(args, driver, signal, stats = metrics()) {
   if (form) {
     for (const step of form) locate(step, initial)
     stats.localForm = 1
+  }
+  // Opt-in keypad batch: digits, single letters and arithmetic operators are
+  // atomic entry keys, not navigation/confirmation buttons. Reuse one complete
+  // snapshot for a short sequence of those uniquely resolvable AXPress targets
+  // and issue a single fresh read afterwards. Any other button, approval,
+  // invalid tree or uncertain resolution falls through to the normal path
+  // before any input is sent.
+  const atomicKey = /^(?:\p{Nd}|[A-Za-z]|[+\-*/=%.^(),])$/u
+  if (args.sameSnapshot && args.op === 'act' && live && steps && steps.length >= 2 && steps.length <= 8 &&
+      !initial.incomplete && !initial.secureFocus &&
+      steps.every(step => ['find', 'invoke'].includes(step.op))) {
+    let actions
+    try {
+      actions = steps.map(step => {
+        const action = resolve(step, initial, target, mode)
+        const item = describe(initial.elements.get(action.op.params.elementId))
+        return { step, action, item, button: item?.role === 'Button' }
+      })
+    } catch { actions = undefined }
+    const names = actions?.map(entry => entry.item?.name) ?? []
+    if (actions && actions.every(entry => entry.action.op.method === 'invoke' && !entry.action.approval) &&
+        names.every(name => typeof name === 'string') &&
+        actions.every(entry => entry.item?.role === 'Button' && atomicKey.test(entry.item.name))) {
+      const batchKey = 'keys:' + createHash('sha256')
+        .update(initial.frame).update('\0').update(names.join('\0')).digest('hex')
+      if (driver.guard?.batchKey === batchKey ||
+          names.some(name => driver.guard?.key === buttonKey(initial.frame, name))) return result('repeat-blocked')
+      if (driver.guard) driver.guard.batchKey = batchKey
+      for (const { step, action, item, button } of actions) {
+        signal.throwIfAborted()
+        const sent = now()
+        stats.firstInputMs ??= sent - start
+        const { method, params } = action.op
+        if (driver.guard) driver.guard.key = buttonKey(initial.frame, item.name)
+        const response = await call(method, params)
+        stats.inputMs += now() - sent
+        if (response?.dispatched !== true) throw new Error('Input was not dispatched')
+        lastButton = button ? item.name : undefined
+        stats.dispatched++
+        surface.dirty = true
+        trace.push({ op: step.op, ms: Math.round((now() - sent) * 100) / 100 })
+      }
+      const next = await surface.read()
+      if (args.until) {
+        if (!(submission ? confirmed(next) : containsVisible(next, args.until)) &&
+            !await surface.poll({ until: args.until, timeout, matches: submission ? confirmed : undefined })) {
+          return result('unverified')
+        }
+        return result('matched')
+      }
+      return result('dispatched')
+    }
   }
   const seen = new Set()
   for (let round = 0; round < maxRounds; round++) {
@@ -251,7 +312,7 @@ export async function run(args, driver, signal, stats = metrics()) {
         await surface.read()
         if (confirmed(surface.view)) return result('matched')
       }
-      if (live && acted && step.op === 'find' && !contains(surface.view.tree, step.text)) {
+      if (live && acted && step.op === 'find' && !hasFindable(surface.view, step.text)) {
         await surface.poll({ until: step.text, timeout })
       }
       if (live && acted && step.id) {

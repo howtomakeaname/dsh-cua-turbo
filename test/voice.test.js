@@ -44,7 +44,8 @@ test('six reviewed instructions share one window, receipts stay in the tool and 
   assert.equal(result.status, 'matched')
   assert.equal(result.metrics.dispatched, 6)
   assert.equal(child.killed, true)
-  assert.equal(driver.calls.filter(c => c.method === 'invoke' && c.params.windowId === 'main').length, 6)
+  assert.equal(driver.calls.filter(c => c.method === 'invoke' && c.params.appHandle && c.params.elementId).length, 6)
+  assert.equal(driver.calls.filter(c => c.method === 'invoke' && c.params.windowId !== undefined).length, 0)
 })
 
 test('no recognition draft, confirmation replay or permission denial can cause input', async () => {
