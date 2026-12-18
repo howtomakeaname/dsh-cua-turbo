@@ -58,7 +58,7 @@ export function connectFlow(getTools, plan) {
     plan: plan ?? ((request, signal) => hostStream(getTools(), request, signal)),
   }
   async function flow(args) {
-    args = compile(args)
+    args = compile(args, globalThis.process?.platform === 'win32' ? 'windows' : 'macos')
     validate(args)
     if (args.op === 'history') return { runs: structuredClone(history) }
     if (args.op === 'stop') {

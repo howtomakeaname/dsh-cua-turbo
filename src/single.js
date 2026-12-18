@@ -25,7 +25,7 @@ export async function single({ args, retained, prior, guard }, cua) {
   if (!eligible(args, retained)) throw new Error('Invalid single action')
   const stats = metrics()
   const review = new Error('Host review required')
-  let snapshot, observed
+  let snapshot, observed, platform
   const call = (method, params) => cua({ method, params })
   const driver = {
     guard,
@@ -34,10 +34,14 @@ export async function single({ args, retained, prior, guard }, cua) {
       if (method === 'getState') observed = value
       return value
     },
-    connect: () => connect({ ...args, retained }, (method, params) => {
-      stats.calls++
-      return call(method, params)
-    }),
+    async connect() {
+      const target = await connect({ ...args, retained }, (method, params) => {
+        stats.calls++
+        return call(method, params)
+      })
+      platform = target.caps.platform
+      return target
+    },
     approve() { throw review },
     snapshot: {
       take() {
@@ -58,7 +62,7 @@ export async function single({ args, retained, prior, guard }, cua) {
   } catch (error) {
     if (error === review && !stats.dispatched) {
       // Only a pre-input approval can return to the host for another observation.
-      return { review: true, frame: observed ? summarize(observed).frame : prior?.meta.frame, stats }
+      return { review: true, frame: observed ? summarize(observed, undefined, platform).frame : prior?.meta.frame, stats }
     }
     return { error: error.message, stats }
   }

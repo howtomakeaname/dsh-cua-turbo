@@ -7,6 +7,7 @@ const reasons = {
   'unknown-target': '无法确认目标控件的用途',
   'system-input': '这一步会激活应用或使用系统键鼠',
   shortcut: '快捷键可能更改当前内容',
+  clipboard: '粘贴会覆盖 Windows 剪贴板中的内容',
   multiline: '粘贴内容可能触发多项输入',
   replacement: '这一步会替换选中的文档内容',
 }

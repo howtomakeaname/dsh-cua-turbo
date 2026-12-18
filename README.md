@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/dsh-cua-turbo"><img src="docs/assets/npm.svg" alt="npm v0.3.0"></a>
-  <a href="docs/installation.md"><img src="docs/assets/platform.svg" alt="macOS · DSH Desktop 和 Web"></a>
+  <a href="docs/installation.md"><img src="docs/assets/platform.svg" alt="macOS · Windows 11 x64 · DSH"></a>
 </p>
 
 <p align="center"><strong>DeepSeek Harness 的电脑操作加速插件</strong></p>
@@ -22,7 +22,13 @@
 
 动画演示的是隔离测试环境中的操作流程。DSH CUA Turbo 可以在**一次工具调用**里打开菜单、修改名称、保存并核对结果。需要分步判断时，模型还在规划下一步，插件就能执行已经校验的指令。
 
-## 安装
+## Windows 11 本地适配版
+
+本分支通过 DSH 自带的 Windows UI Automation 接口读写控件。安装后可以让 DSH 当前模型在空白记事本里创作一句话，由 DSH CUA Turbo 输入并回读核对。[试用真实模型](docs/windows.md#用当前模型操作记事本)
+
+请从本分支打包安装。下方 npm 0.3.0 的安装命令对应上游版本。[Windows 安装与使用](docs/windows.md)
+
+## macOS 安装
 
 按使用端选择一条命令。已安装旧包的用户，请先按[迁移说明](docs/installation.md#从旧包迁移)移除对应配置中的旧包，避免重复注册 `cua_flow`。
 

@@ -11,12 +11,12 @@ export const workflowOptions = {
     } } },
   read: labels('apply items only. Read these exact text field labels in each dialog, then submit Cancel. Returns collected values.'),
   menu: { type: 'string', description: 'apply only. Open a unique popup/menu button containing this item name.' },
-  path: labels('apply only. Invoke unique labels in order, for example a settings page or menu command.'),
+  path: labels('apply only. Optional navigation BEFORE edits. Omit on a visible form. Do not put fields, checkboxes or the final button here.'),
   fields: pairs('apply only. Exact [field label, value] pairs. Read back each write.'),
   enable: labels('apply only. Checkbox labels to turn on.'),
   disable: labels('apply only. Checkbox labels to turn off.'),
-  submit: { type: 'string', description: 'apply only. Final button label. Use until for independent receipt text.' },
-  replacements: pairs('apply only. Plain-text document [exact old line, new line] pairs. Select all, preserve other lines, verify and save with Cmd+S after approval.'),
+  submit: { type: 'string', description: 'apply only. Exact final button title, e.g. Save. Invoked once after all edits. Use until for independent receipt text.' },
+  replacements: pairs('macOS apply only. Plain-text document [exact old line, new line] pairs. Select all, preserve other lines, verify and save with Cmd+S after approval.'),
 }
 
 const clean = text => {
@@ -35,6 +35,11 @@ const entries = pairs => list(pairs).map(pair => {
   return pair.map(clean)
 })
 
+// A misplaced submit in path would dispatch before the very first edit.
+// Reject the ambiguous request before any UI calls. Do not infer permission
+// to rearrange a save, submit or publish action supplied as navigation.
+const finalAction = /^(?:save(?: changes| bookmark| file)?|submit|publish|send|apply|保存(?:书签|更改|修改|文件)?|提交|发布|发送|应用)(?:\s*\(&?[a-z]\))?$/iu
+
 // Models sometimes return a single before/after document pair. Keep its
 // positional meaning: unordered line substitutions could edit a different file.
 function documentStep(replacements) {
@@ -48,7 +53,7 @@ function documentStep(replacements) {
   return 'replace-lines ' + JSON.stringify(entries(replacements))
 }
 
-function dialogs(items, path, submit, read) {
+function dialogs(items, path, submit, read, platform) {
   if (!list(items).length || items.length > 6 || !list(path).length) throw new Error('Use 1..6 items and a shared path')
   const button = clean(submit).trim()
   const labels = list(read).map(name => clean(name).trim())
@@ -68,12 +73,12 @@ function dialogs(items, path, submit, read) {
       if (!list(item.fields).length || receipts.has(receipt.toLowerCase())) throw new Error('Each update needs fields and a distinct receipt')
       receipts.add(receipt.toLowerCase())
     }
-    const plan = compile({ op: 'apply', menu: name, path, fields: item.fields }).plan
+    const plan = compile({ op: 'apply', menu: name, path, fields: item.fields }, platform).plan
     return [plan, ...labels.map(label => 'read-field ' + label), 'end-dialog ' + JSON.stringify([button, receipt])]
   }).join('\n')
 }
 
-export function compile(args) {
+export function compile(args, platform) {
   if (args?.op !== 'apply') return args
   const { menu, path, fields, enable, disable, submit, replacements, items, read, ...base } = args
   if (Object.keys(base).some(k => !['op', 'app', 'windowId', 'mode', 'frame', 'query', 'until', 'timeoutMs'].includes(k)) ||
@@ -82,7 +87,7 @@ export function compile(args) {
     if ([menu, fields, enable, disable, replacements, base.until].some(value => value !== undefined)) {
       throw new Error('Use only items, path, submit and optional read for repeated dialogs')
     }
-    return { ...base, op: 'act', plan: dialogs(items, path, submit, read) }
+    return { ...base, op: 'act', plan: dialogs(items, path, submit, read, platform) }
   }
   if (read !== undefined) throw new Error('Use read with items')
   const lines = []
@@ -99,6 +104,13 @@ export function compile(args) {
   for (const label of list(enable)) lines.push('check ' + unique(label))
   for (const label of list(disable)) lines.push('uncheck ' + unique(label))
   if (submit !== undefined) lines.push('submit ' + clean(submit))
+  if (platform === 'windows' && path?.some(label => {
+    const name = label.trim()
+    return targets.has(name) || (targets.size && finalAction.test(name)) ||
+      name.toLowerCase() === submit?.trim().toLowerCase()
+  })) {
+    throw new Error('path runs BEFORE edits. Omit path on visible forms. Use fields, enable or disable for edits and submit for the final button. No input was sent.')
+  }
   if (replacements !== undefined) {
     if (lines.length) throw new Error('Document replacement must be the only workflow')
     lines.push('key cmd+a', documentStep(replacements), 'key cmd+s')

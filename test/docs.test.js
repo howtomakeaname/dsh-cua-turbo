@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, posix } from 'node:path'
+import { dirname, join, posix, sep } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { firstInputChart } from '../bench/office/first-input.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const read = file => readFileSync(root + file, 'utf8')
+const read = file => readFileSync(root + file, 'utf8').replaceAll('\r\n', '\n')
 const project = 'https://github.com/howtomakeaname/dsh-cua-turbo/'
 
 test('README charts match the recorded cross-app trials', () => {
@@ -47,7 +47,7 @@ function checkLinks(file, packed) {
 test('guide links, headings and images resolve in the checkout', () => {
   for (const dir of ['', 'docs/', 'bench/']) {
     for (const file of readdirSync(root + dir, { recursive: Boolean(dir) })) {
-      if (file.endsWith('.md')) checkLinks(dir + file)
+      if (file.endsWith('.md')) checkLinks(dir + file.split(sep).join('/'))
     }
   }
 })
@@ -56,7 +56,10 @@ test('the npm archive contains the DSH bundle and self-contained user guides', t
   const cache = mkdtempSync(join(tmpdir(), 'dsh-pack-'))
   t.after(() => rmSync(cache, { recursive: true, force: true }))
   const args = ['pack', '--cache', cache, '--offline', '--dry-run', '--ignore-scripts', '--json']
-  const [archive] = JSON.parse(execFileSync('npm', args, { cwd: root, encoding: 'utf8' }))
+  // Windows ships npm.cmd. Invoke its JS entry point directly without a shell.
+  const cli = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js')
+  const [bin, ...commands] = process.platform === 'win32' ? [process.execPath, cli, ...args] : ['npm', ...args]
+  const [archive] = JSON.parse(execFileSync(bin, commands, { cwd: root, encoding: 'utf8' }))
   const packed = new Set(archive.files.map(entry => entry.path))
   const manifest = JSON.parse(read('package.json'))
   for (const file of [manifest.main, manifest.icon, manifest.dsh.bundle.patch, 'src/ptc.js', 'SKILL.md',

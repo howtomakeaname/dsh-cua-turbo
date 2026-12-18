@@ -20,7 +20,8 @@ function parse(args) {
       !previous.every(op => typeof op === 'string' && /^[a-z-]{1,32}$/.test(op))) {
     throw Error('Expected a bounded accessibility observation')
   }
-  return { goal, until, observation, previous, screenshotId, allowImageRequest: data.allowImageRequest === true }
+  return { goal, until, observation, previous, screenshotId, allowImageRequest: data.allowImageRequest === true,
+    platform: data.platform === 'windows' ? 'windows' : 'macos' }
 }
 
 export function programPlanner(ctx, route) {

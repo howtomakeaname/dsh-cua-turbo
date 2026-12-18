@@ -4,7 +4,7 @@ import vm from 'node:vm'
 import { apply } from '../src/plugin.js'
 import { fixture, output, finish } from './fixture.js'
 
-function harness({ raw = false, planner, config } = {}) {
+function harness({ raw = false, planner, config, truncateAt } = {}) {
   const d = fixture(), listeners = {}, entries = new Map(), questions = [], requests = []
   const programs = []
   const name = raw ? 'cua' : 'cua_run_code'
@@ -42,7 +42,7 @@ function harness({ raw = false, planner, config } = {}) {
           programs.push(args.code)
           await vm.runInNewContext('(async()=>{' + args.code + '})()', { tools: { cua }, inspect, performance, setTimeout },
             { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER })
-          value = { logs }
+          value = { logs, outputTruncated: programs.length === truncateAt }
         }
         return { results: [{ result: { value, content, isError: false } }], additionalContexts: [] }
       },
@@ -113,6 +113,225 @@ test('stream uses active DSH route and independent confirmation, scoped to one a
   assert.equal(h.requests[0].sessionId, 'one')
   assert.equal(h.requests[0].messages[0].content.length, 1)
   assert.equal((await h.call({ op: 'history' }, { agent: {} })).runs.length, 0)
+})
+
+for (const raw of [true, false]) {
+  test('Windows planner and full RuntimeIds survive ' + (raw ? 'cua' : 'cua_run_code'), async () => {
+    const h = harness({ raw, planner: async function* () { yield output('find 完成\ndone\n'); yield finish } })
+    Object.assign(h.d.caps, { platform: 'windows', keyboard: ['window'] })
+    h.d.tree = '- [7/400/-2] Button "完成" patterns=["Invoke"]'
+    const app = 'C:\\文档 测试\\Editor.exe'
+    const r = await h.call({ op: 'task', app, mode: 'background', goal: '完成这项工作' })
+    assert.equal(r.status, 'dispatched')
+    assert.equal(h.d.calls.find(c => c.method === 'invoke').params.elementId, '7/400/-2')
+    assert.match(h.requests[0].system, /Never repeat a set ID/)
+    assert.equal(h.d.calls.find(c => c.method === 'getApp').params.selector, app)
+    assert.match(h.requests[0].system, /Windows UI Automation/)
+    assert.match(h.requests[0].system, /check and uncheck ONLY to toggle AXCheckBox/)
+    assert.doesNotMatch(h.requests[0].system, /cmd\+|replace-lines/)
+    const one = await h.call({ op: 'act', app, mode: 'background', windowId: 'main', frame: r.frame, plan: 'invoke 7/400/-2' })
+    assert.equal(one.status, 'dispatched')
+    if (!raw) assert.equal(one.metrics.combined, 1)
+  })
+
+  test('Windows Ctrl+A stops before typing into a different Edit via ' + (raw ? 'cua' : 'cua_run_code'), async () => {
+    const { d, call } = harness({ raw })
+    Object.assign(d.caps, { platform: 'windows', keyboard: ['window'] })
+    const fields = focused => [1, 2].map(n =>
+      '- [42/' + n + '] Edit' + (focused === n ? ' focused' : '') +
+      ' valueWritable=true selectionWritable=true "Field" = "old" selection=[0,0]').join('\n')
+    d.tree = fields(1)
+    const forward = d.call
+    d.call = async (method, params, signal) => {
+      const result = await forward(method, params, signal)
+      if (method === 'pressKey') d.tree = fields(2)
+      return result
+    }
+    const result = await call({ op: 'act', app: 'Editor', mode: 'background', plan: 'key ctrl+a\ntype new' })
+    assert.equal(result.status, 'selection-mismatch')
+    assert.equal(result.metrics.dispatched, 1)
+    assert.deepEqual(d.calls.filter(c => ['getState', 'pressKey', 'typeText'].includes(c.method)).map(c => c.method),
+      ['getState', 'pressKey', 'getState'])
+  })
+}
+
+const edit = { app: 'Editor', op: 'act', mode: 'background', windowId: 'main', plan: 'fill Body = new' }
+
+function windowsEditor(options) {
+  const h = harness(options)
+  const { d } = h
+  const document = value => '- [42/-7] Document valueWritable=true "Body" = ' + JSON.stringify(value)
+  d.caps.platform = 'windows'
+  d.tree = document('original')
+  const call = d.call
+  d.call = async (method, params, signal) => {
+    const response = await call(method, params, signal)
+    if (method === 'setValue') d.tree = document(params.value)
+    return response
+  }
+  return h
+}
+
+test('Windows auto vision distinguishes UIA documents, protected edits and empty windows', async () => {
+  for (const raw of [true, false]) {
+    const h = windowsEditor({ raw, planner: async function* () { yield output('done\n'); yield finish } })
+    h.d.caps.methods.push('screenshot')
+    const check = async count => {
+      const result = await h.call({ op: 'task', app: 'Editor', goal: 'Read the window', mode: 'preview' })
+      assert.equal(result.metrics.autoScreenshots, count)
+      assert.equal(result.metrics.screenshotCalls, count)
+      assert.equal(h.requests.at(-1).messages[0].content.length, 1 + count)
+    }
+    await check(0)
+    assert.match(h.requests.at(-1).system, /request-image/)
+    h.d.tree = '- [42/1] Edit focused valueWritable=true "Entry" = unavailable'
+    await check(0)
+    assert.doesNotMatch(h.requests.at(-1).system, /request-image/)
+    h.d.tree = '- [42/1] Window "Canvas"'
+    await check(1)
+  }
+})
+
+test('Windows paste asks for clipboard approval without disclosing the text', async () => {
+  const h = windowsEditor()
+  const result = await h.call({ ...edit, plan: 'paste ordinary-content' })
+  assert.equal(result.status, 'dispatched')
+  assert.equal(h.questions.length, 1)
+  assert.match(h.questions[0].question, /剪贴板/)
+  assert.doesNotMatch(JSON.stringify(h.questions), /ordinary-content/)
+})
+
+test('Windows batches each write with its own readback, retaining every scoped snapshot', async () => {
+  const values = ['first', 'x"); await tools.cua({}); //', '中文😀', 'original']
+  const plan = values.map(value => 'fill Body = ' + value).join('\n')
+  for (const raw of [false, true]) {
+    const h = windowsEditor({ raw })
+    const result = await h.call({ ...edit, plan })
+    assert.equal(result.status, 'dispatched')
+    assert.equal(result.metrics.dispatched, 4)
+    assert.equal(result.metrics.reads, 5)
+    assert.equal(result.metrics.axCalls, 5)
+    assert.equal(result.metrics.calls, h.d.calls.length)
+    assert.equal(h.programs.length, raw ? 0 : 5)
+    const actions = h.d.calls.slice(2)
+    assert.deepEqual(actions.map(c => c.method), ['getState', ...values.flatMap(() => ['setValue', 'getState'])])
+    for (const [i, value] of values.entries()) {
+      const { params } = actions[2 * i + 1]
+      assert.equal(params.snapshotId, String(i + 1))
+      assert.equal(params.elementId, '42/-7')
+      assert.equal(params.value, value)
+      assert.deepEqual({ ...actions[2 * i + 2].params }, { ...actions[0].params })
+    }
+  }
+})
+
+test('a truncated Windows readback expands once and subsequent writes use the expanded tree', async () => {
+  const h = windowsEditor()
+  const call = h.d.call
+  const bounds = []
+  h.d.call = async (...args) => {
+    const response = await call(...args)
+    if (args[0] === 'getState') {
+      bounds.push(args[1].maxElements)
+      if (bounds.length === 2) response.truncated = true
+    }
+    return response
+  }
+  const result = await h.call({ ...edit, plan: 'fill Body = first\nfill Body = second' })
+  assert.equal(result.status, 'dispatched')
+  assert.deepEqual(bounds, [1200, 1200, 4000, 4000])
+  assert.equal(result.metrics.expandedCalls, 2)
+  assert.equal(result.metrics.calls, h.d.calls.length)
+  assert.deepEqual(h.d.calls.filter(c => c.method === 'setValue').map(c => c.params.snapshotId), ['1', '3'])
+})
+
+test('Windows write batching preserves approval and excludes previews and drive mode', async () => {
+  const h = windowsEditor()
+  assert.equal((await h.call({ ...edit, mode: 'preview' })).status, 'preview')
+  assert.equal(h.d.calls.some(c => c.method === 'setValue'), false)
+  delete h.services.userQuestions
+  const blocked = await h.call({ ...edit, plan: 'fill Body = publish' })
+  assert.equal(blocked.status, 'blocked')
+  assert.equal(blocked.reason, 'ACCESS_DENIED')
+  assert.equal(blocked.metrics.dispatched, 0)
+  assert.ok(h.listeners.guard({ agent: h.agent }))
+  assert.equal(h.d.calls.some(c => c.method === 'setValue'), false)
+  const drive = windowsEditor()
+  assert.equal((await drive.call({ ...edit, mode: 'drive' })).status, 'dispatched')
+  assert.equal(drive.programs.length, 3)
+})
+
+test('a failed Windows readback can retry only the observation, never the write', async () => {
+  for (const transient of [true, false]) {
+    const h = windowsEditor()
+    const call = h.d.call
+    let reads = 0
+    h.d.call = async (...args) => {
+      const response = await call(...args)
+      if (args[0] === 'getState' && ++reads === 2) throw new Error(transient ? 'NATIVE_ERROR' : 'Access denied')
+      return response
+    }
+    if (transient) {
+      const result = await h.call(edit)
+      assert.equal(result.status, 'dispatched')
+      assert.equal(reads, 3)
+      assert.equal(result.metrics.retries, 1)
+      assert.equal(result.metrics.axCalls, 3)
+      assert.equal(result.metrics.calls, h.d.calls.length)
+    } else {
+      await assert.rejects(h.call(edit), /Access denied.*1 acknowledged/)
+      assert.equal(reads, 2)
+    }
+    assert.equal(h.d.calls.filter(c => c.method === 'setValue').length, 1)
+  }
+})
+
+test('a lost Windows acknowledgement reports an uncertain write without replaying it', async () => {
+  const h = windowsEditor({ truncateAt: 2 })
+  await assert.rejects(h.call({ ...edit, plan: 'fill Body = first\nfill Body = second' }),
+    /write may have been applied.*Observe before retrying.*Truncated CUA response/)
+  assert.equal(h.d.calls.filter(c => c.method === 'setValue').length, 1)
+  assert.match(h.d.tree, /"first"/)
+})
+
+test('a failed Windows text selection prompts the model to check the editor', async () => {
+  const h = windowsEditor()
+  h.d.tree = h.d.tree.replace('Document ', 'Document selectionWritable=true ')
+  const result = await h.call({ ...edit, plan: 'select 42/-7 original\ntype new' })
+  assert.equal(result.status, 'selection-mismatch')
+  const { guidance } = JSON.parse(h.tool.output.render({}, result)[0].text)
+  assert.match(guidance, /text selection/)
+  assert.doesNotMatch(guidance, /activeCell/)
+})
+
+test('Windows stops after an uncertain write or wrong target, including streamed steps', async () => {
+  for (const failure of ['throw', 'refused', 'wrong window', 'new editor']) {
+    const h = windowsEditor({ planner: async function* () {
+      yield output('fill Body = first\nfill Body = second\ndone\n')
+      yield finish
+    } })
+    const call = h.d.call
+    let writes = 0
+    h.d.call = async (...args) => {
+      const response = await call(...args)
+      if (args[0] === 'setValue') {
+        writes++
+        if (failure === 'throw') throw new Error('NATIVE_ERROR')
+        if (failure === 'refused') return { dispatched: false }
+      }
+      if (writes && args[0] === 'getState') {
+        if (failure === 'wrong window') Object.assign(response, { windowId: 'other', truncated: true })
+        if (failure === 'new editor') response.tree = response.tree.replace('42/-7', '42/-9')
+      }
+      return response
+    }
+    const task = h.call({ op: 'task', app: 'Editor', mode: 'background', goal: 'edit twice' })
+    if (failure === 'new editor') assert.equal((await task).status, 'value-mismatch')
+    else await assert.rejects(task, /NATIVE_ERROR|Input was not dispatched|Unexpected observation target/)
+    assert.equal(writes, 1)
+    assert.equal(h.d.calls.filter(c => c.method === 'getState').length,
+      ['throw', 'refused'].includes(failure) ? 1 : 2)
+  }
 })
 
 test('fail closed on absent tool, unavailable approval and remote target', async () => {
@@ -373,6 +592,20 @@ test('a verified plain-text save survives toolbar changes and intervening reads 
   h.listeners['agent/turn-stopping']({ agent: h.agent })
   assert.equal((await h.call(cmd)).metrics.dispatched, 1)
   assert.equal(h.d.calls.filter(c => c.method === 'pressKey').length, 4)
+})
+
+test('Windows save guidance refers to the document value and never promises disk persistence', async () => {
+  const h = harness()
+  h.d.caps.platform = 'windows'
+  h.d.caps.keyboard = ['window']
+  h.d.tree = '- [42/7] Document valueWritable=true "Editor" = "Text"'
+  for (const expected of ['unchanged-after-shortcut', 'repeat-blocked']) {
+    const r = await h.call({ op: 'act', app: 'Editor', mode: 'background', plan: 'key ctrl+s' })
+    assert.equal(r.saveReadback, expected)
+    const { guidance } = JSON.parse(h.tool.output.render({}, r)[0].text)
+    assert.match(guidance, /Disk persistence is not independently proven/)
+    assert.doesNotMatch(guidance, /paragraphs/)
+  }
 })
 
 test('save guard does not infer document identity from generic controls or a partial tree', async () => {

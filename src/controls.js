@@ -1,6 +1,8 @@
+import { windowsValueCheck } from './windows.js'
+
 // Only use a provider's structured role, quoted title and current value for rebinding.
 // Never match a value, a placeholder, or an action name as the title of another field.
-const control = /^\s*-?\s*\[([\w.:-]+)\]\s+AX(TextField|TextArea|CheckBox|Button)\s+((?:[\w.-]+(?:=[\w.-]+)?\s+)*)("(?:[^"\\]|\\.)+")(?: = ("(?:[^"\\]|\\.)*"))?(?=\s|$)/u
+const control = /^\s*-?\s*\[([\w.:/-]+)\]\s+AX(TextField|TextArea|CheckBox|Button)\s+((?:[\w.-]+(?:=[\w.-]+)?\s+)*)("(?:[^"\\]|\\.)+")(?: = ("(?:[^"\\]|\\.)*"))?(?=\s|$)/u
 
 export function describe(row) {
   const m = control.exec(row)
@@ -27,9 +29,12 @@ function unique(view, name, roles) {
 export function menuCommand(view, label) {
   if (view.incomplete || view.secureFocus) return
   const hits = []
+  const menu = view.windows
+    ? /^\s*-?\s*\[([\w.:/-]+)\] AXMenuItem\b(?: [\w.-]+(?:=[\w.-]+)?)* ("(?:[^"\\]|\\.)+")/u
+    : /^\s*-?\s*\[([\w.:-]+)\] AXMenuItem\b[^"]*("(?:[^"\\]|\\.)+")/u
   for (const row of view.elements.values()) {
     if (!row) return
-    const match = /^\s*-?\s*\[([\w.:-]+)\] AXMenuItem\b[^"]*("(?:[^"\\]|\\.)+")/u.exec(row)
+    const match = menu.exec(row)
     if (!match) continue
     const title = JSON.parse(match[2])
     if (title === label || title.replace(/\s*\([a-z]\)$/i, '') === label) hits.push(match[1])
@@ -46,7 +51,7 @@ export function readField(view, name) {
 export function hasListItem(view, name) {
   const title = JSON.stringify(name)
   return view.tree.split('\n').some(row =>
-    /^\s*-?\s*(?:\[[\w.:-]+\] )?AX(?:Row|StaticText|Heading|ListItem)\b/.test(row) &&
+    /^\s*-?\s*(?:\[[\w.:/-]+\] )?AX(?:Row|StaticText|Heading|ListItem)\b/.test(row) &&
     row.startsWith(title, row.indexOf('"')))
 }
 
@@ -74,6 +79,12 @@ export function locate(step, view) {
   return fill ? { op: 'set', id: item.id, text: wanted } : { op: 'invoke', id: item.id }
 }
 
+// An editor title is often shared by every document tab in a Windows application.
+export function documentReplaced(original, latest, name) {
+  const before = unique(original, name, ['TextArea'])
+  return before && unique(latest, name, ['TextArea'])?.id !== before.id
+}
+
 // A later planner ID is meaningful only in the original observation. Resolve its
 // unique control again against the latest snapshot, even when the ID looks unchanged.
 export function rebind(step, original, latest) {
@@ -81,6 +92,7 @@ export function rebind(step, original, latest) {
   if (!item || !unique(original, item.name, [item.role])) return
   const current = unique(latest, item.name, [item.role])
   if (!current || item.value !== current.value || item.writable !== current.writable) return
+  if (original.windows && item.role === 'TextArea' && current.id !== item.id) return
   if (step.op === 'set' ? !item.writable || !['TextField', 'TextArea'].includes(item.role) :
       !['click', 'invoke'].includes(step.op) || !['CheckBox', 'Button'].includes(item.role)) return
   return { ...step, id: current.id }
@@ -88,12 +100,21 @@ export function rebind(step, original, latest) {
 
 export function postcondition(step, view, id) {
   const item = describe(view.elements.get(id))
-  if (!item || !unique(view, item.name, [item.role])) return
+  if (!item || !unique(view, item.name, [item.role])) {
+    if (view.windows && step.op === 'set') return windowsValueCheck(view, id, step.text)
+    return
+  }
   let value
   if (step.op === 'set' && ['TextField', 'TextArea'].includes(item.role)) value = step.text
   else if (item.role === 'CheckBox' && ['0', '1'].includes(item.value)) value = item.value === '1' ? '0' : '1'
   else return
-  return next => unique(next, item.name, [item.role])?.value === value
+  // A new Windows document can have the same editor title and text after a tab switch.
+  const document = view.windows && item.role === 'TextArea'
+  return next => {
+    const current = unique(next, item.name, [item.role])
+    if (!current || current.value !== value) return false
+    return !document || (!next.secureFocus && current.id === id && current.writable)
+  }
 }
 
 // State predicates are deliberately narrower than substring searches.

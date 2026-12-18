@@ -1,13 +1,17 @@
 import { actionRisk } from './review.js'
 import { checkboxMatches, describe } from './controls.js'
+import { windowsContains, windowsMatch, windowsSelectionCheck, windowsTree } from './windows.js'
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export const treeLimits = Object.freeze({ maxElements: 1200, maxDepth: 32 })
 export const expandedLimits = Object.freeze({ maxElements: 4000, maxDepth: 48 })
 const secure = /AXSecureTextField|AXSecureInput|password(?:field| edit)|密码框/i
-const actionable = /^\s*-?\s*\[([\w.:-]+)\]\s+/
-const transientRead = /NATIVE_ERROR|AXError|Accessibility read .*failed|AXFocusedWindow|error -2520\d/i
+// windowsTree marks protected controls before this pass. Never interpret
+// arbitrary words inside a Notepad document as roles or accessibility flags.
+const windowsSecure = /^(?:[ \t]*- \[[\d/-]+\] )?AXSecure(?:TextField|Input)\b/
+const actionable = /^\s*-?\s*\[([\w.:/-]+)\]\s+/
+const transientRead = /NATIVE_ERROR|AXError|Accessibility read .*failed|AXFocusedWindow|error -2520\d|WINDOW_CHANGED: The window changed during AX observation\b/i
 
 // Reads are idempotent, so a transient accessibility failure can be retried.
 // Never apply this to input calls: a timed-out input may already have landed.
@@ -36,18 +40,21 @@ export function indexRows(visible) {
   return elements
 }
 
-export function summarize(state, image) {
-  const rows = state.tree.split('\n')
-  const visible = rows.filter(row => !secure.test(row))
+export function summarize(state, image, platform, normalizedTree) {
+  const windows = platform === 'windows'
+  const rows = (normalizedTree ?? (windows ? windowsTree(state.tree) : state.tree)).split('\n')
+  const protectedRow = windows ? windowsSecure : secure
+  const visible = rows.filter(row => !protectedRow.test(row))
   const tree = visible.join('\n')
   const elements = indexRows(visible)
   const bounds = state.windows?.find(w => w.windowId === state.windowId)?.bounds
-  const material = [state.appHandle, state.windowId, state.focusedWindowId, bounds, state.truncated,
+  const secureFocus = rows.some(row => protectedRow.test(row) && /\bfocused\b/.test(windows ? row.split('"', 1)[0] : row))
+  const material = [state.appHandle, state.windowId, state.focusedWindowId, bounds, state.truncated, ...(windows ? [secureFocus] : []),
     state.hasUnreadableElements, tree, image?.attachment?.attachmentId ?? image?.attachmentId]
   const frame = createHash('sha256').update(JSON.stringify(material)).digest('hex').slice(0, 24)
   return { frame, tree, elements, image, bounds, at: performance.now(), time: Date.now(),
     snapshotId: state.snapshotId, focused: state.focusedWindowId,
-    secureFocus: rows.some(row => secure.test(row) && /\bfocused\b/.test(row)),
+    secureFocus, ...(windows && { windows: true }),
     incomplete: Boolean(state.truncated || state.hasUnreadableElements) }
 }
 
@@ -102,7 +109,8 @@ export function satisfies(view, assertion) {
     const selection = grid(view)
     return !!(cell && selection?.gridFocused && selection.activeCell === cell.toUpperCase())
   }
-  return checkboxMatches(view, assertion) ?? contains(view.tree, assertion)
+  return checkboxMatches(view, assertion) ??
+    (view.windows ? windowsContains(view.tree, assertion) : contains(view.tree, assertion))
 }
 
 export function contains(text, query) {
@@ -126,13 +134,20 @@ export function resolve(step, view, target, mode) {
   const { appHandle, windowId, caps } = target
   const scope = { appHandle, windowId }
   const drive = mode === 'drive'
+  const windows = caps.platform === 'windows'
   let row, id = step.id
-  if (step.op === 'menu') {
+  if (windows && ['find', 'menu'].includes(step.op)) {
+    const hits = [...view.elements].filter(([, label]) => label && windowsMatch(label, step))
+    if (view.incomplete || [...view.elements.values()].includes(null) || hits.length !== 1) {
+      throw new Error('Need one unambiguous Windows control title in a complete window tree')
+    }
+    id = hits[0][0]
+  } else if (step.op === 'menu') {
     const hits = [...view.elements].filter(([, label]) => label && /\] AX(?:PopUp|Menu)Button\b/.test(label) && contains(label, step.text))
     if (view.incomplete || hits.length !== 1) throw new Error('Expected a single matching popup button')
     id = hits[0][0]
   }
-  if (step.op === 'find') {
+  if (!windows && step.op === 'find') {
     const hits = [...view.elements].filter(([, label]) => label &&
       !/^\s*-?\s*\[[^\]]+\] AX(?:StaticText|Heading|Group|Window|WebArea)\b/.test(label) && contains(label, step.text))
     // Prefer a unique full title over longer alternatives. Only disambiguate when
@@ -146,15 +161,24 @@ export function resolve(step, view, target, mode) {
   }
   if (id !== undefined) {
     row = view.elements.get(id)
-    if (!row || /\bdisabled\b/.test(row)) throw new Error('Missing, ambiguous or disabled element. Observe again.')
+    if (!row || /\bdisabled\b/.test(windows ? row.split('"', 1)[0] : row)) throw new Error('Missing, ambiguous or disabled element. Observe again.')
+    if (windows && step.op === 'set' && !/\bvalueWritable=true\b/.test(row.split('"', 1)[0])) {
+      throw new Error('Windows control does not expose a writable value')
+    }
   }
   const element = { snapshotId: view.snapshotId, elementId: id }
   const point = { x: step.x, y: step.y, relative: true }
   let method, params
   switch (step.op) {
     case 'invoke': case 'menu': case 'find':
-      method = 'invoke'
-      params = element
+      if (windows && /\] AXMenuButton\b/.test(row.split('"', 1)[0])) {
+        if (!row.split('"', 1)[0].includes(' expanded=false')) throw new Error('Menu already open. Observe again.')
+        method = 'performAction'
+        params = { ...element, action: 'ExpandCollapse.Expand' }
+      } else {
+        method = 'invoke'
+        params = element
+      }
       break
     case 'show':
       method = 'show'
@@ -210,8 +234,10 @@ export function resolve(step, view, target, mode) {
   const system = drive && ['pressKey', 'click', 'mouseMove', 'drag'].includes(method)
   if (system && !caps.systemInput) throw new Error('System input is disabled in DSH')
   const op = { method, params: { ...scope, ...params, ...(system && { useSystemInput: true }) } }
-  const risk = actionRisk(step, row, system, view.tree)
-  return { op, approval: !!risk, risk, label: row?.slice(0, 240) ?? '', marker: mode === 'guide' ? marker(step, row, view.bounds) : null }
+  const risk = actionRisk(step, row, system, view.tree) ?? (windows && step.op === 'paste' ? 'clipboard' : undefined)
+  const verifySelection = windows && windowsSelectionCheck(view, step)
+  return { op, approval: !!risk, risk, label: row?.slice(0, 240) ?? '', marker: mode === 'guide' ? marker(step, row, view.bounds) : null,
+    ...(verifySelection && { verifySelection }) }
 }
 
 // Window chrome alone is not evidence that an app exposes its content.
@@ -238,20 +264,29 @@ export class Surface {
     Object.assign(this, { call, target, signal, metrics, args })
   }
 
-  async read(requestImage = false) {
+  get readParams() {
+    const { appHandle, windowId } = this.target
+    return { appHandle, windowId, ...(this.expanded ? expandedLimits : treeLimits),
+      ...(this.args.mode === 'guide' && { details: true }), ...(this.args.includeMenus && { includeMenus: true }) }
+  }
+
+  async read(requestImage = false, prefetched) {
     const { appHandle, windowId } = this.target
     const start = performance.now()
-    const { mode, screenOnly, vision } = this.args
+    const { screenOnly, vision } = this.args
     let state = { appHandle, windowId, tree: '' }
     if (!screenOnly) {
-      const details = { ...(mode === 'guide' && { details: true }), ...(this.args.includeMenus && { includeMenus: true }) }
       const readTree = () => retryRead(async () => {
+        // A combined write already attempted the first read. Retry only getState.
+        const first = prefetched
+        prefetched = undefined
         const started = performance.now()
         try {
-          return await this.call('getState', { appHandle, windowId,
-            ...(this.expanded ? expandedLimits : treeLimits), ...details })
+          if (!first) return await this.call('getState', this.readParams)
+          if (first.error) throw new Error(first.error)
+          return first.state
         } finally {
-          const elapsed = performance.now() - started
+          const elapsed = first?.ms ?? (performance.now() - started)
           this.metrics.axCalls++
           this.metrics.axMs += elapsed
           if (this.expanded) {
@@ -262,18 +297,22 @@ export class Surface {
       }, this.signal, 3, this.metrics)
       state = this.target.first ?? await readTree()
       delete this.target.first
-      if (state.truncated && !this.expanded) {
+      for (;;) {
+        if (state?.appHandle !== appHandle || state.windowId !== windowId || !state.snapshotId) {
+          throw new Error('Unexpected observation target')
+        }
+        if (!state.truncated || this.expanded) break
         this.expanded = true
         state = await readTree()
       }
-      if (state.appHandle !== appHandle || state.windowId !== windowId || !state.snapshotId) {
-        throw new Error('Unexpected observation target')
-      }
     }
+    // Use the same normalized roles for automatic screenshots and redaction.
+    const platform = this.target.caps.platform
+    const tree = platform === 'windows' ? windowsTree(state.tree) : state.tree
     let image
-    this.hasSecureField = secure.test(state.tree)
+    this.hasSecureField = secure.test(tree)
     if (requestImage && this.hasSecureField && !vision) throw Error('Automatic screenshot blocked on a protected window')
-    const automatic = this.autoVision && (requestImage || needsPixels(state))
+    const automatic = this.autoVision && (requestImage || needsPixels({ ...state, tree }))
     if (vision || screenOnly || automatic) {
       if (automatic) this.metrics.autoScreenshots++
       image = await retryRead(async () => {
@@ -284,7 +323,7 @@ export class Surface {
       }, this.signal, 3, this.metrics)
     }
     const processing = performance.now()
-    const next = summarize(state, image)
+    const next = summarize(state, image, platform, tree)
     this.metrics.summarizeMs += performance.now() - processing
     this.metrics.reads++
     this.metrics.observeMs += performance.now() - start
@@ -299,7 +338,8 @@ export class Surface {
     let pause = 35
     for (;;) {
       const view = await this.read()
-      if (matches ? matches(view) : assertion ? satisfies(view, assertion) : until ? contains(view.tree, until) : view.frame !== frame) return true
+      if (matches ? matches(view) : assertion ? satisfies(view, assertion) :
+        until ? (view.windows ? windowsContains(view.tree, until) : contains(view.tree, until)) : view.frame !== frame) return true
       const left = deadline - performance.now()
       if (left <= 0) return false
       await delay(Math.min(left, pause), undefined, { signal: this.signal })

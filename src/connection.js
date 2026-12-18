@@ -11,7 +11,17 @@ export async function connect(request, call) {
   if (caps?.sessionLocked !== false) throw new Error('An unlocked desktop is required')
   if (caps.permissions?.accessibility === false) throw new Error('CUA_CAPABILITY_CHECK_FAILED')
   if (op === 'status') return { caps }
-  if (op === 'apps') return { apps: query ? await call('findApps', { query }) : await call('listApps', {}) }
+  const windowsProvider = caps.platform === 'windows'
+  if (op === 'apps') {
+    if (!query) return { apps: await call('listApps', {}) }
+    if (!windowsProvider || caps.methods?.includes('findApps')) return { apps: await call('findApps', { query }) }
+    const apps = await call('listApps', {})
+    return { apps: apps.filter(item => [item.id, item.name, item.displayName].some(value =>
+      value?.toLowerCase().includes(query.toLowerCase()))) }
+  }
+  if (windowsProvider && /^\d+$/.test(app)) {
+    throw new Error('Windows requires the exact app id from op=apps or an absolute .exe path, not a PID or HWND.')
+  }
   let appHandle = request.retained
   if (appHandle == null) {
     try {
@@ -20,6 +30,8 @@ export async function connect(request, call) {
       // A document title cannot disambiguate two processes of the same app.
       // Do not enumerate other applications or switch targets on a failure.
       if (!/^\d+$/.test(app) && /\b(?:APP_UNAVAILABLE|AMBIGUOUS_APP)\b/.test(error?.message)) {
+        if (windowsProvider) throw new Error(error.message +
+          ' On Windows use the exact id returned by op=apps or an absolute .exe path. Do not guess a display name.')
         throw new Error(error.message + ' If the user supplied a process ID, pass that exact PID as the app string. ' +
           'Use observe without windowId to read a sole visible window. Do not guess app names or use a document title.')
       }
@@ -46,7 +58,7 @@ export async function connect(request, call) {
         target.first = await call('getState', { appHandle, windowId: selected, ...read })
         break
       } catch (error) {
-        if (attempt >= 2 || !/NATIVE_ERROR|AXError|Accessibility read .*failed|AXFocusedWindow|error -2520\d/i.test(error?.message ?? '')) throw error
+        if (attempt >= 2 || !/NATIVE_ERROR|AXError|Accessibility read .*failed|AXFocusedWindow|error -2520\d|WINDOW_CHANGED: The window changed during AX observation\b/i.test(error?.message ?? '')) throw error
         const waiting = performance.now()
         await new Promise(resolve => setTimeout(resolve, 80 * (attempt + 1)))
         target.retries++

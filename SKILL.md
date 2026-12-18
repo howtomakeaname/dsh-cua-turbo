@@ -16,7 +16,13 @@ ptc_plan manually. An empty preview trace is not a completion receipt. Report
 stopReason and step count without switching to background or sending input.
 
 Use `cua_flow` on authorized applications. Keep the user's window in the background.
-When the user supplies a process ID, read that target directly with `observe` and the
+On Windows, use `apps` without a query to list running apps or add a query to search
+installed apps. Pass the exact returned `id` as `app`, or use an explicitly supplied
+absolute .exe path. Never substitute a display name, PID or HWND. Keep all parts of
+UI Automation IDs such as `7/500/-11`. Use Ctrl and Alt. Prefer named fields and
+checkboxes, since Windows paste replaces the clipboard and simulated clicks can
+be ignored. Paragraph replacement and voice are macOS-only.
+On macOS, when the user supplies a process ID, read that target directly with `observe` and the
 exact PID string in `app`. Omit `windowId` on the first read. Check the document title
 in the result. Keep the source and destination PIDs separate.
 Start with `status` and `windows` if the target is unclear. `observe` returns a window ID,
@@ -66,7 +72,7 @@ payments, deletion, sharing or sending without explicit user authorization. Neve
 
 Read the final frame to verify the requested effect. A dispatch acknowledgement alone
 does not establish success. Use `watch` with `frame` or `until` to wait for a transition.
-Pass the app selector exactly as given; never replace a numeric process selector with an app name.
+Pass the app selector exactly as given. On macOS never replace a numeric process selector with an app name.
 For long pages, `query` can narrow the tree returned to the planner and to you.
 On stale state, inspect again. On value-mismatch or repeat-blocked, check the latest tree and avoid a second submission. Use `history` for timing and the DSH stop control to cancel.
 

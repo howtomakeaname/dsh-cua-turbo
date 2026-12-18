@@ -8,7 +8,7 @@ import { compile } from '../src/workflow.js'
 import { name } from '../src/plugin.js'
 import { report, score, summarize } from '../bench/online/report.js'
 
-const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8')
+const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 
 test('package identity, DSH patch and install instructions agree', () => {
   const manifest = JSON.parse(read('package.json'))

@@ -48,6 +48,15 @@ test('Deep PTC previews use the selected host stream, including fragmented lines
   assert.equal((await p.flow({ op: 'history' })).runs.length, 1)
 })
 
+test('Deep PTC passes the Windows UIA platform through to the host planner', async () => {
+  const p = program(async function* () { yield output('done\n'); yield finish })
+  p.d.caps.platform = 'windows'
+  p.d.tree = '- [7/400/-2] Button "Increment" patterns=["Invoke"]'
+  assert.equal((await p.flow(task)).status, 'preview')
+  assert.match(p.requests[0].system, /Windows UI Automation/)
+  assert.doesNotMatch(p.requests[0].system, /cmd\+|replace-lines/)
+})
+
 test('empty plans explain zero steps even without the standard DSH output renderer', async () => {
   const p = program(async function* () { yield output('done\n'); yield finish })
   const value = await p.flow(task)

@@ -4,6 +4,8 @@
 
 ## 选择版本
 
+使用 Windows 11 x64 时请先读 [Windows 本地版指南](windows.md)。该适配随本分支源码和本地打包文件提供。下面的 npm 安装步骤适用于上游 macOS 版本。
+
 [`dsh-cua-turbo`](https://www.npmjs.com/package/dsh-cua-turbo) 在插件列表中显示为 **DSH CUA Turbo**。首次安装可直接看[命令行安装](#命令行安装)。旧包不会自动升级，请先看[从旧包迁移](#从旧包迁移)。
 
 新包保留 `cua_flow` 接口，增加了逐步高风险审批、PTC 宿主模型流和窗口读取诊断。模型规划可能自动补充目标窗口截图，敏感窗口请设置 `vision: false` 并省略 `screenOnly`。详见[选择窗口信息](reference.md#选择窗口信息)。

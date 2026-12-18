@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/dsh-cua-turbo"><img src="assets/npm.svg" alt="npm v0.3.0"></a>
-  <a href="installation.md"><img src="assets/platform.svg" alt="macOS · DSH Desktop and Web"></a>
+  <a href="installation.md"><img src="assets/platform.svg" alt="macOS · Windows 11 x64 · DSH"></a>
 </p>
 
 <p align="center"><strong>Faster computer use for DeepSeek Harness</strong></p>
@@ -22,7 +22,11 @@
 
 In the isolated example above, DSH CUA Turbo can open the menu, rename a bookmark, save it and check the list in **one tool call**. When the next step depends on the screen, the plugin can run a validated command while the model generates the next one.
 
-## Install
+## Windows 11 local build
+
+This checkout adds a Windows UI Automation adapter for the built-in DSH provider. Install the archive built from this checkout for Windows support. The npm commands below refer to the upstream release. Try a new Notepad document with the selected DSH model using the [Windows guide](windows.md).
+
+## Install on macOS
 
 Choose the command for your profile. If you’re upgrading, [remove the old package](installation.md#从旧包迁移) from that profile first. These packages register the same `cua_flow` tool.
 

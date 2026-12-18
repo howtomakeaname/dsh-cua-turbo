@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="155" height="21" viewBox="0 0 155 21" role="img" aria-label="macOS · DSH Desktop and Web">
-  <path fill="#252b37" d="M4 0H54V21H4Q0 21 0 17V4Q0 0 4 0Z"/>
-  <path fill="#596477" d="M54 0H151Q155 0 155 4V17Q155 21 151 21H54Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="170" height="21" viewBox="0 0 170 21" role="img" aria-label="macOS · Windows 11 x64 · DSH">
+  <path fill="#252b37" d="M4 0H55V21H4Q0 21 0 17V4Q0 0 4 0Z"/>
+  <path fill="#315FE9" d="M55 0H166Q170 0 170 4V17Q170 21 166 21H55Z"/>
   <g font-family="Verdana,Arial,sans-serif" font-size="11.5" fill="#fff" text-anchor="middle">
     <text x="27" y="14.5">macOS</text>
-    <text x="104" y="14.5">Desktop + Web</text>
+    <text x="112" y="14.5">Windows 11 x64</text>
   </g>
 </svg>

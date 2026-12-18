@@ -54,6 +54,7 @@
     "docs/usage.md",
     "docs/reference.md",
     "docs/configuration.md",
+    "docs/windows.md",
     "docs/voice.md"
   ],
   "dsh": {
